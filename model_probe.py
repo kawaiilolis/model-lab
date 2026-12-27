@@ -121,6 +121,124 @@ def detect_kind(inner_keys):
     return 'model'
 
 
+# backbone: UNet (SD1.x/SDXL) vs DiT/Transformer (SD3/FLUX/Qwen/Wan/Anima/...)
+FAMILY_BACKBONE = {
+    'sd': 'unet', 'sdxl': 'unet',
+    'sd3': 'dit', 'f1': 'dit', 'f2': 'dit', 'chroma': 'dit', 'qwen': 'dit',
+    'qwen21': 'dit', 'krea2': 'dit', 'wanai': 'dit', 'anima': 'dit',
+    'ernieimage': 'dit', 'zimage': 'dit', 'ltxvideo': 'dit', 'ideogram4': 'dit',
+}
+UNET_CORE_MARKERS = ('input_blocks.', 'middle_block.', 'output_blocks.', 'down_blocks.', 'up_blocks.')
+DIT_CORE_MARKERS = ('double_blocks.', 'single_transformer_blocks.', 'transformer_blocks.',
+                    'joint_blocks.', 'single_blocks.')
+DIT_HINT_RE = re.compile(r'(to_q|to_k|to_v|\.qkv|adaln|modulation|context_embedder|time_text_embed|'
+                         r'vector_in|txt_in|img_in|proj_out|x_embedder)')
+
+
+def detect_backbone(core_keys, family=None):
+    """Diffusion backbone: 'unet' (SD1.x/SDXL) hay 'dit' (transformer/DiT). None nếu không có lõi."""
+    if family in FAMILY_BACKBONE:
+        return FAMILY_BACKBONE[family]
+    joined = '\n'.join(core_keys)
+
+    def has(markers):
+        return any(re.search(rf'^{re.escape(m)}', joined, re.M) for m in markers)
+
+    if has(UNET_CORE_MARKERS):
+        return 'unet'
+    if has(DIT_CORE_MARKERS):
+        return 'dit'
+    # blocks./layers. chỉ tính là DiT khi kèm marker attention/embedding của DiT
+    if has(('blocks.', 'layers.')) and DIT_HINT_RE.search(joined):
+        return 'dit'
+    return None
+
+
+COMPONENT_LABELS = {
+    'diffusion': 'Diffusion (UNet/DiT)',
+    'text-encoder': 'Text Encoder',
+    'vae': 'VAE',
+    'other': 'Khác',
+}
+
+
+def _count_params(shape):
+    n = 1
+    if isinstance(shape, (list, tuple)):
+        for d in shape:
+            try:
+                n *= int(d)
+            except (TypeError, ValueError):
+                pass
+    return n
+
+
+# prefix "diffusion model" trong checkpoint A1111/ComfyUI/Anima — lõi diffusion chắc chắn nhất
+DIFFUSION_MODEL_PREFIXES = ('model.diffusion_model.', 'diffusion_model.', 'net.')
+# marker ĐẶC TRƯNG của DiT/UNet (không bao giờ xuất hiện trong text-encoder/VAE) — dùng cho
+# format diffusers không có prefix wrapper (vd: transformer.double_blocks...)
+DIT_SPECIFIC = ('double_blocks', 'single_transformer_blocks', 'joint_blocks', 'transformer_blocks',
+                'img_attn', 'txt_attn', 'context_embedder', 'time_text_embed', 'vector_in',
+                'txt_in', 'img_in', 'x_embedder', 'proj_out')
+UNET_SPECIFIC = ('input_blocks', 'middle_block', 'output_blocks', 'down_blocks', 'up_blocks')
+
+
+def classify_component(key):
+    """Xếp một tensor key (nguyên vẹn) vào nhóm thành phần: diffusion / text-encoder / vae / other."""
+    # 0) prefix lõi diffusion — tín hiệu mạnh nhất (model.diffusion_model.* = UNet/DiT + adapter)
+    if key.startswith(DIFFUSION_MODEL_PREFIXES):
+        return 'diffusion'
+    # 1) prefix companion của full checkpoint (raw)
+    if key.startswith(('first_stage_model.', 'vae.', 'audio_vae.', 'vocoder.')):
+        return 'vae'
+    if key.startswith(('text_encoders.', 'cond_stage_model.', 'conditioner.', 'text_encoder.', 'clip.', 'tokenizer.')):
+        return 'text-encoder'
+    # 2) LoRA target (đặt tên bằng gạch dưới)
+    if key.startswith('lora_') or key.endswith(('.lora_down.weight', '.lora_up.weight',
+                                                 '.lora_A.weight', '.lora_B.weight', '.lora.weight')):
+        if re.search(r'lora_(te1|te2|te3|te|text|clip|context)|text_model|text_encoder|cond_stage', key):
+            return 'text-encoder'
+        return 'diffusion'
+    # 3) marker đặc trưng DiT/UNet (bắt cả format diffusers không wrapper)
+    if any(s in key for s in DIT_SPECIFIC) or any(s in key for s in UNET_SPECIFIC):
+        return 'diffusion'
+    # 4) VAE độc lập (cấu trúc)
+    inner = strip_key(key)
+    if inner.startswith(('encoder.', 'decoder.', 'quant_conv', 'post_quant_conv', 'vq', 'vae')):
+        return 'vae'
+    # 5) text-encoder / LLM độc lập (cấu trúc, dùng lại marker của detect_kind)
+    if any(m in inner for m in ('.mlp.gate_proj', 'embed_tokens', '.DenseReluDense.', 'word_embeddings',
+                                'text_model_encoder_layers', '.shared.weight', 'tokencizer')) \
+       or inner.startswith(('shared.', 'text_model.', 'word_embeddings.', 'tokencizer.')):
+        return 'text-encoder'
+    return 'other'
+
+
+def detect_components(header):
+    """Chia file thành các nhóm thành phần kèm số tensor/tham số. Trả về list đã sắp xếp."""
+    entries = {k: v for k, v in header.items() if k != '__metadata__' and isinstance(v, dict)}
+    buckets = {}
+    for k, v in entries.items():
+        label = classify_component(k)
+        b = buckets.setdefault(label, {'tensors': 0, 'params': 0, 'dtypes': Counter()})
+        b['tensors'] += 1
+        b['params'] += _count_params(v.get('shape'))
+        dt = v.get('dtype')
+        if dt:
+            b['dtypes'][dt] += 1
+    out = []
+    for label in ('diffusion', 'text-encoder', 'vae', 'other'):
+        if label in buckets:
+            b = buckets[label]
+            out.append({'component': label, 'name': COMPONENT_LABELS[label],
+                        'tensors': b['tensors'], 'params': b['params'], 'dtypes': dict(b['dtypes'])})
+    for label, b in buckets.items():  # nhóm lạ (hiếm gặp)
+        if label not in COMPONENT_LABELS:
+            out.append({'component': label, 'name': label, 'tensors': b['tensors'],
+                        'params': b['params'], 'dtypes': dict(b['dtypes'])})
+    return out
+
+
 def lora_context_dim(shapes):
     for k, shape in (shapes or {}).items():
         if 'attn2' in k and 'to_k' in k and ('lora_down' in k or '.lora.down.' in k or 'lora_A' in k):
@@ -243,8 +361,11 @@ def analyze_header(header):
         if not strip_key(k).startswith(COMPANION_PREFIXES) and v.get('dtype'):
             core_elements[v['dtype']] += n
     inner_keys = [strip_key(k) for k in keys]
+    core_keys = [k for k in inner_keys if not k.startswith(COMPANION_PREFIXES)]
     shapes = {k: v.get('shape') for k, v in entries.items()}
     arch = match_arch(keys, metadata, shapes)
+    backbone = detect_backbone(core_keys, arch['family']) if arch['kind'] in ('model', 'lora') else None
+    components = detect_components(header)
     key_dtypes = {strip_key(k): v.get('dtype') for k, v in entries.items()}
     quant = detect_quant(inner_keys, dtypes, 'safetensors', metadata=metadata, key_dtypes=key_dtypes)
     flags = []
@@ -267,6 +388,8 @@ def analyze_header(header):
         'dominant_dtype': core_elements.most_common(1)[0][0] if core_elements
                           else (dtypes.most_common(1)[0][0] if dtypes else None),
         'arch': arch,
+        'backbone': backbone,
+        'components': components,
         'quant': quant,
         'metadata': metadata,
         'metadata_present': bool(metadata),
@@ -280,6 +403,7 @@ def error_result(error, flag='unreadable'):
         'tensors': 0, 'params': 0, 'dtypes': {}, 'dominant_dtype': None,
         'arch': {'kind': 'unknown', 'family': 'unknown', 'display': 'Unknown', 'confidence': 0.0,
                  'variant': None, 'detected_prefix': '', 'matched_markers': [], 'candidates': []},
+        'backbone': None, 'components': [],
         'quant': {'scheme': None, 'format': None, 'marked_layers': None, 'source': None},
         'metadata': {}, 'metadata_present': False, 'flags': [flag],
     }

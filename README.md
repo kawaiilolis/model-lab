@@ -24,6 +24,11 @@ Mở http://127.0.0.1:8777 (chỉ bind localhost; dùng Python standard library 
   (SD1.x/2.x, SDXL, SD3, FLUX.1/2, Chroma, Qwen-Image, Wan, Anima, Z-Image…), dtype,
   số tensor/tham số, quant (comfy_quant / fp8), metadata (`modelspec.*`, `ss_*`),
   tag phổ biến từ `ss_tag_frequency`, SHA256 (tính on-the-fly, có cache).
+- **Backbone**: nhận diện lõi diffusion là **UNet** (SD1.x/SDXL) hay **DiT/Transformer**
+  (SD3/FLUX/Qwen/Wan/Anima…) — từ family đã detect hoặc từ cấu trúc key.
+- **Thành phần trong file**: breakdown các nhóm có trong file kèm số tensor/tham số —
+  Diffusion (UNet/DiT), Text Encoder, VAE. Full checkpoint hiện cả 3; LoRA hiện
+  phần target vào UNet vs Text Encoder; file diffusion-only chỉ có 1 nhóm.
 
 ### 🔗 CivitAI URL
 - Dán **link trang model** (`civitai.com/models/<id>/…`) → app gọi API

@@ -22,6 +22,7 @@ function fmtParams(n) {
 }
 
 const KIND_VI = { model: 'Model/Checkpoint', lora: 'LoRA', vae: 'VAE', 'text-encoder': 'Text Encoder' };
+const BACKBONE_VI = { unet: 'UNet', dit: 'DiT / Transformer' };
 const DTYPE_COLORS = { F32: '#4da3ff', F16: '#7ee2a8', BF16: '#c792ea', F8_E4M3: '#e8b339', F8_E5M2: '#f07178', I8: '#8b98a9', U8: '#8b98a9' };
 
 function esc(s) {
@@ -147,6 +148,12 @@ $('local-path').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('b
 
 // ---------------------------------------------------------------- civitai
 
+function civToken() {
+  const t = $('civ-token').value.trim();
+  try { localStorage.setItem('civ-token', t); } catch (e) { /* private mode */ }
+  return t;
+}
+
 $('btn-resolve').onclick = resolveUrl;
 $('civ-url').addEventListener('keydown', (e) => { if (e.key === 'Enter') resolveUrl(); });
 
@@ -207,7 +214,7 @@ async function probeRemote(url, name) {
   setErr('');
   showLoading(`Đang đọc header từ xa: <b>${esc(name || url)}</b><br><span style="font-size:12px">chỉ vài chục KB đầu, không tải file</span>`);
   try {
-    const j = await apiPost('/api/analyze-remote', { url });
+    const j = await apiPost('/api/analyze-remote', { url, token: civToken() });
     j.name = name || j.name;
     renderResult(j);
   } catch (e) { setErr(e.message); showEmpty(); }
@@ -262,7 +269,7 @@ async function loadSlot(value) {
     url = f.downloadUrl;
     name = `${j.name} — ${f.name}`;
   }
-  const r = await apiPost('/api/analyze-remote', { url });
+  const r = await apiPost('/api/analyze-remote', { url, token: civToken() });
   r.name = name;
   return r;
 }
@@ -308,6 +315,8 @@ function renderCompare(a, b) {
       const ar = r.arch || {};
       return ar.family && ar.family !== 'unknown' ? `${ar.display} (${Math.round((ar.confidence || 0) * 100)}%)` : 'Unknown';
     }],
+    ['Backbone', (r) => (r.backbone ? (BACKBONE_VI[r.backbone] || r.backbone) : '—')],
+    ['Thành phần', (r) => (r.components || []).map((c) => `${c.name}: ${fmtParams(c.params)}`).join(' · ') || '—'],
     ['Variant', (r) => (r.arch || {}).variant || '—'],
     ['Dtype chính', (r) => r.dominant_dtype || '—'],
     ['Phân bố dtype', (r) => Object.entries(r.dtypes || {}).sort((x, y) => y[1] - x[1]).map(([d, n]) => `${d}×${n}`).join(', ') || '—'],
@@ -385,6 +394,7 @@ function renderResult(r) {
   if (arch.family && arch.family !== 'unknown') {
     badges.push(`<span class="badge arch">🧬 ${esc(arch.display)} · tin cậy ${Math.round((arch.confidence || 0) * 100)}%</span>`);
   }
+  if (r.backbone) badges.push(`<span class="badge arch">🦴 ${esc(BACKBONE_VI[r.backbone] || r.backbone)}</span>`);
   if (arch.variant) badges.push(`<span class="badge">${esc(arch.variant)}</span>`);
   if (r.dominant_dtype) badges.push(`<span class="badge">${esc(r.dominant_dtype)}</span>`);
   if (quant.scheme) badges.push(`<span class="badge warn">quant: ${esc(quant.format || quant.scheme)}</span>`);
@@ -432,6 +442,19 @@ function renderResult(r) {
 
   const flags = (r.flags || []).map((f) => `<span class="badge warn">⚑ ${esc(f)}</span>`).join(' ');
 
+  // thành phần (components): diffusion / text-encoder / vae — kèm số tensor & tham số
+  const comps = r.components || [];
+  let compHtml = '';
+  if (comps.length) {
+    const maxP = Math.max(...comps.map((c) => c.params)) || 1;
+    compHtml = `<div class="section"><h3>Thành phần trong file</h3>` + comps.map((c) => `
+      <div class="comp-row">
+        <span class="comp-name">${esc(c.name)}</span>
+        <span class="comp-bar"><span style="width:${(c.params / maxP * 100).toFixed(1)}%"></span></span>
+        <span class="comp-stat">${(c.tensors || 0).toLocaleString('vi')} tensor · ${fmtParams(c.params)}</span>
+      </div>`).join('') + `</div>`;
+  }
+
   b.innerHTML = `
     <h2 style="margin:0 0 4px;font-size:17px;word-break:break-all">${esc(r.name || 'model')}</h2>
     <div style="color:var(--muted);font-size:12px;word-break:break-all">${esc(r.path || '')}</div>
@@ -445,6 +468,8 @@ function renderResult(r) {
       <div class="card"><div class="k">Kiến trúc</div><div class="v" style="font-size:14px">${esc(arch.display || 'Unknown')}</div></div>
       <div class="card"><div class="k">Metadata</div><div class="v">${r.metadata_present ? 'có' : 'không'}</div></div>
     </div>
+
+    ${compHtml}
 
     <div class="section"><h3>Phân bố dtype</h3>${bar}</div>
 
@@ -465,6 +490,7 @@ function renderResult(r) {
 // ---------------------------------------------------------------- init
 // Hỗ trợ mở thẳng từ Windows context menu: http://127.0.0.1:8777/?path=... hoặc ?url=...
 (function init() {
+  try { $('civ-token').value = localStorage.getItem('civ-token') || ''; } catch (e) { /* ignore */ }
   const qs = new URLSearchParams(location.search);
   const p = qs.get('path');
   const u = qs.get('url');

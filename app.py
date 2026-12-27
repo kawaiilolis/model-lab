@@ -38,18 +38,40 @@ probe_cache = {}  # url -> (response, timestamp) — nội dung file bất biế
 
 # ---------------------------------------------------------------- HTTP helpers
 
+class StripAuthOnRedirect(urllib.request.HTTPRedirectHandler):
+    """urllib forward Authorization qua MỌI redirect kể cả đổi host. CDN R2/S3
+    của CivitAI đã có chữ ký AWS trong query (X-Amz-Algorithm); nhận thêm header
+    'Bearer ...' nữa → 400 'Only one auth mechanism allowed'. Strip auth khi
+    redirect sang host khác — giống cách thư viện requests (sd.next dùng) tự làm."""
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        new_req = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if new_req is None:
+            return None
+        old_host = urllib.parse.urlsplit(req.full_url).netloc
+        new_host = urllib.parse.urlsplit(newurl).netloc
+        if old_host != new_host:
+            for k in [k for k in new_req.headers if k.lower() in ('authorization', 'cookie')]:
+                del new_req.headers[k]
+        return new_req
+
+
 def http_get(url, headers=None, timeout=60):
     """Trả về response object còn mở — caller tự đóng (dùng `with`)."""
     req = urllib.request.Request(url, headers={'User-Agent': UA, **(headers or {})})
-    return urllib.request.urlopen(req, timeout=timeout)
+    opener = urllib.request.build_opener(StripAuthOnRedirect)
+    return opener.open(req, timeout=timeout)
 
 
-def range_read(url, start, end):
+def range_read(url, start, end, token=None):
     """Đọc bytes [start..end] của file từ xa. Server không hỗ trợ Range (200)
-    thì đọc từ byte 0 và cắt. Trả về (bytes, tổng_kích_thước_hoặc_None)."""
-    r = http_get(url, {'Range': f'bytes={start}-{end}'})
+    thì đọc từ byte 0 và cắt. Trả về (bytes, tổng_kích_thước|None, url_sau_redirect)."""
+    headers = {'Range': f'bytes={start}-{end}'}
+    if token:
+        headers['Authorization'] = f'Bearer {token}'
+    r = http_get(url, headers)
     with r:
         status = r.status
+        final_url = r.geturl()
         total = None
         cr = r.headers.get('Content-Range')  # 'bytes 0-7/6775430592'
         if cr and '/' in cr:
@@ -60,32 +82,50 @@ def range_read(url, start, end):
         want = end - start + 1
         need = end + 1 if status == 200 else want
         buf = r.read(need)
-    return (buf[start:start + want] if status == 200 else buf[:want]), total
+    return (buf[start:start + want] if status == 200 else buf[:want]), total, final_url
 
 
 # ------------------------------------------------------------- safetensors peek
 
-def peek_header_remote(url):
+def _looks_like_html(b):
+    head = b[:16].lower()
+    return head.startswith((b'<!', b'<ht', b'<bo'))
+
+
+def peek_header_remote(url, token=None):
     """Đọc JSON header của safetensors từ xa bằng ranged requests.
     Trả về (header, tổng_kích_thước_file_hoặc_None)."""
-    prefix, total = range_read(url, 0, 7)
+    prefix, total, final_url = range_read(url, 0, 7, token)
     if len(prefix) < 8:
         raise ValueError('đọc quá ngắn — URL có phải file model không?')
     header_len = struct.unpack('<Q', prefix)[0]
     if header_len <= 0 or header_len > model_probe.MAX_HEADER_BYTES:
-        raise ValueError(f'header length bất thường: {header_len} (file không phải safetensors?)')
-    body, _ = range_read(url, 8, 7 + header_len)
+        if _looks_like_html(prefix):
+            raise ValueError('server trả về trang HTML thay vì file — model có thể bị giới hạn '
+                             'tuổi/yêu cầu đăng nhập (thử điền CivitAI API key ở tab CivitAI), '
+                             f'hoặc file không còn tồn tại. Sau redirect: {final_url[:110]}')
+        raise ValueError(f'header length bất thường: {header_len} '
+                         f'(8 byte đầu: {prefix[:8]!r} — file có phải safetensors?)')
+    body, _, _ = range_read(url, 8, 7 + header_len, token)
     return json.loads(body.decode('utf-8')), total
 
 
 # ------------------------------------------------------------------ CivitAI API
+
+def normalize_url(url):
+    """civitai.red là mirror phục vụ cùng một dịch vụ tải nhưng CDN chặn
+    range request (403); chuẩn hoá về civitai.com (giống sd.next peek_civitai)."""
+    url = url.strip()
+    url = re.sub(r'^https://(www\.)?civitai\.red/', 'https://civitai.com/', url, count=1)
+    return re.sub(r'^https://www\.civitai\.com/', 'https://civitai.com/', url, count=1)
+
 
 def resolve_civitai(url):
     """Chuẩn hoá URL civitai:
     - link trang model  /models/<id>/<slug>       → lấy danh sách version + file qua API
     - link tải           /api/download/models/<id> → probe trực tiếp
     """
-    url = url.strip()
+    url = normalize_url(url)
     m = re.search(r'/api/download/models/(\d+)', url)
     if m:
         return {'type': 'file', 'file_id': int(m.group(1)), 'name': f'file #{m.group(1)}',
@@ -168,12 +208,12 @@ def analyze_local(path, want_hash=False):
     return out
 
 
-def analyze_remote(url):
-    url = url.strip()
+def analyze_remote(url, token=''):
+    url = normalize_url(url)
     cached = probe_cache.get(url)
     if cached:
         return {**cached[1], 'source': 'remote', 'cached': True}
-    header, total = peek_header_remote(url)
+    header, total = peek_header_remote(url, token or None)
     result = model_probe.analyze_header(header)
     result.update({'name': url.rsplit('/', 1)[-1].split('?')[0] or url, 'path': url,
                    'size': total, 'source': 'remote'})
@@ -244,19 +284,28 @@ class Handler(BaseHTTPRequestHandler):
             body = json.loads(self.rfile.read(length).decode('utf-8')) if length else {}
             if parsed.path == '/api/analyze-remote':
                 url = body.get('url', '')
+                token = str(body.get('token') or '').strip()
                 if not url:
                     return self._error('thiếu url')
-                self._json({'ok': True, **analyze_remote(url)})
+                self._json({'ok': True, **analyze_remote(url, token)})
             else:
                 self._error('not found', 404)
         except ValueError as e:
             self._error(str(e))
         except urllib.error.HTTPError as e:
-            hint = {401: 'cần đăng nhập/API key', 403: 'bị từ chối (cdn chặn range?)',
-                    404: 'không tìm thấy file'}.get(e.code, '')
+            hint = {400: 'yêu cầu không hợp lệ', 401: 'cần đăng nhập/API key',
+                    403: 'bị từ chối (cdn chặn range?)', 404: 'không tìm thấy file'}.get(e.code, '')
             self._error(f'HTTP {e.code} {hint}'.strip(), 502)
         except Exception as e:
             self._error(f'{type(e).__name__}: {e}', 500)
+
+
+class LabServer(ThreadingHTTPServer):
+    # Windows: mặc định SO_REUSEADDR cho phép 2 process cùng bind 1 port và
+    # request chia đều nhau (rất gây nhiễu). Tắt để instance thứ hai báo lỗi
+    # ngay thay vì chạy âm thầm với code cũ.
+    allow_reuse_address = False
+    daemon_threads = True
 
 
 def main():
@@ -266,7 +315,15 @@ def main():
         sys.stderr.reconfigure(encoding='utf-8', errors='replace')
     except Exception:
         pass
-    server = ThreadingHTTPServer(('127.0.0.1', PORT), Handler)
+    try:
+        server = LabServer(('127.0.0.1', PORT), Handler)
+    except OSError:
+        msg = f'Port {PORT} đang được dùng — Model Lab có vẻ đã chạy rồi (ctx mở http://127.0.0.1:{PORT}).'
+        try:
+            print(msg)
+        except Exception:
+            pass
+        sys.exit(1)
     try:  # chạy dưới pythonw (không console) thì stdout là None
         print(f'Model Lab chạy tại http://127.0.0.1:{PORT}  (Ctrl+C để dừng)')
     except Exception:

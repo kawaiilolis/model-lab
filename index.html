@@ -95,6 +95,13 @@
   table.cmp th { color: var(--muted); font-weight: 600; }
   table.cmp td:first-child { color: var(--muted); white-space: nowrap; width: 170px; }
   table.cmp td.diff { background: #3a2f1455; }
+
+  /* components */
+  .comp-row { display: flex; align-items: center; gap: 10px; margin-top: 7px; }
+  .comp-name { width: 165px; flex: 0 0 auto; font-size: 13px; }
+  .comp-bar { flex: 1; height: 9px; background: var(--panel2); border-radius: 5px; overflow: hidden; border: 1px solid var(--border); }
+  .comp-bar > span { display: block; height: 100%; background: linear-gradient(90deg, #2c5d8f, #4da3ff); }
+  .comp-stat { flex: 0 0 auto; font-size: 12px; color: var(--muted); white-space: nowrap; min-width: 150px; text-align: right; }
 </style>
 </head>
 <body>
@@ -133,6 +140,9 @@
       <div class="row">
         <input type="text" id="civ-url" placeholder="https://civitai.com/models/… hoặc link tải" spellcheck="false">
         <button class="primary" id="btn-resolve" style="flex:0 0 auto">Xem</button>
+      </div>
+      <div class="row">
+        <input type="password" id="civ-token" placeholder="🔑 CivitAI API key (tuỳ chọn — chỉ cần cho model giới hạn tuổi/đăng nhập)" spellcheck="false">
       </div>
       <div id="resolve-out"></div>
       <div class="hint">Link trang model sẽ liệt kê các version + file để bạn chọn; link tải (<code>/api/download/models/…</code>) probe thẳng. Chỉ đọc vài chục KB đầu tiên.</div>
