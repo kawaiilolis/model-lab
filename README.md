@@ -36,14 +36,22 @@ Tuỳ chọn:
 - Lọc file theo tên, sắp xếp theo tên / kích thước / ngày sửa; breadcrumb bấm để nhảy nhanh.
 - Phân tích: kind (checkpoint / LoRA / VAE / text-encoder), kiến trúc + độ tin cậy
   (SD1.x/2.x, SDXL, SD3, FLUX.1/2, Chroma, Qwen-Image/2.1, Krea 2, Wan, Wan 2.2 Animate, Anima,
-  Ernie Image, Z-Image, LTX Video, Ideogram 4…), dtype, số tensor/tham số, quant
+  MOSS-Image, Ernie Image, Z-Image, LTX Video, Ideogram 4…), dtype, số tensor/tham số, quant
   (`comfy_quant` / `scaled_fp8`), metadata (`modelspec.*`, `ss_*`), tag phổ biến từ
   `ss_tag_frequency`, SHA256 (tính nền + cache theo mtime/size).
 - **Backbone**: nhận diện lõi diffusion là **UNet** (SD1.x/SDXL) hay **DiT/Transformer**
   (SD3/FLUX/Qwen/Wan/Anima…) — từ family đã detect hoặc từ cấu trúc key.
-- **Thành phần trong file**: breakdown các nhóm có trong file kèm số tensor/tham số —
-  Diffusion (UNet/DiT), Text Encoder, VAE. Full checkpoint hiện cả 3; LoRA hiện phần target vào
-  UNet vs Text Encoder; file diffusion-only chỉ có 1 nhóm.
+- **Thành phần trong file (chi tiết)**: tách từng thành phần thật trong file kèm tên kiến trúc,
+  dtype, số tensor/tham số và % tổng:
+  - Checkpoint ghép: `conditioner.embedders.0/.1` → **CLIP-L (ViT-L/14)** + **CLIP-G (ViT-bigG/14)**
+    (SDXL/SD3); `text_encoders.<tên>` (ComfyUI) → CLIP-L/G, T5-XXL, UMT5, Qwen3…; `first_stage_model`
+    → **VAE (SDXL, latent 4)**; `audio_vae` tách riêng.
+  - LoRA: tách **te1/te2/te3** (`lora_te1_*`, `lora_text_encoder_2_*`…) khỏi diffusion target, suy ra
+    CLIP-L/CLIP-G/T5-XXL theo family (SDXL, SD3, FLUX, Chroma) hoặc LLM (Qwen3, Mistral 3…).
+  - File 1 thành phần (Anima, MOSS-Image, Qwen…) vẫn breakdown **module con**: `blocks ×28`,
+    `llm_adapter.blocks ×6`, `layers ×42`, `input_blocks ×9`, `encoder/decoder/mid_block`… kèm
+    tensor, tham số, thanh tỉ lệ và mô tả (vd `hidden 768 · 12 layers · vocab 49408`, `latent 16 ch · 3D conv`).
+  - Hiển thị dạng card trong UI, bảng so sánh có dòng "Thành phần" đầy đủ tên + tham số.
 - Kết quả hiện ngay sau khi đọc header; SHA256 được tính ở request riêng sau đó nên không chặn UI
   với file vài GB (có nút Copy path / SHA256 / JSON).
 
@@ -95,7 +103,7 @@ Gỡ bằng cùng script với `-Uninstall`.
 | File | Vai trò |
 |---|---|
 | `app.py` | HTTP server (stdlib `http.server`): browse, analyze local, hash, resolve + range-peek CivitAI |
-| `model_probe.py` | Port gọn từ sd.next: đọc header, fingerprint kiến trúc, dtype/quant, metadata, components |
+| `model_probe.py` | Port gọn từ sd.next: đọc header, fingerprint kiến trúc, dtype/quant, metadata, components + parts breakdown (schema v7) |
 | `index.html` + `app.js` | UI (tiếng Việt, dark theme, không framework) |
 | `send_to_lab.vbs` | Launcher cho context menu: tự bật server ẩn + mở browser tới `?path=…` |
 | `install_context_menu.ps1` | Cài/gỡ mục "Analyze with Model Lab" trong menu chuột phải (HKCU) |

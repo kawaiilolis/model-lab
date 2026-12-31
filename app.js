@@ -517,7 +517,7 @@ function renderCompare(a, b) {
       return ar.family && ar.family !== 'unknown' ? `${ar.display} (${Math.round((ar.confidence || 0) * 100)}%)` : 'Unknown';
     }],
     ['Backbone', (r) => (r.backbone ? (BACKBONE_VI[r.backbone] || r.backbone) : '—')],
-    ['Thành phần', (r) => (r.components || []).map((c) => `${c.name}: ${fmtParams(c.params)}`).join(' · ') || '—'],
+    ['Thành phần', (r) => compBrief(r)],
     ['Variant', (r) => (r.arch || {}).variant || '—'],
     ['Dtype chính', (r) => r.dominant_dtype || '—'],
     ['Phân bố dtype', (r) => Object.entries(r.dtypes || {}).sort((x, y) => y[1] - x[1]).map(([d, n]) => `${d}×${n}`).join(', ') || '—'],
@@ -576,6 +576,54 @@ function showLoading(html) {
 function showEmpty() {
   $('result-body').style.display = 'none';
   $('result-empty').style.display = '';
+}
+
+const COMP_ROLE_VI = { diffusion: 'Diffusion', 'text-encoder': 'Text Encoder', vae: 'VAE', other: 'Khác' };
+
+function compRoleLabel(c) {
+  const id = c.id || '';
+  if (c.component === 'text-encoder') {
+    const m = /^te(\d+)$/.exec(id);
+    return m ? `Text Encoder ${m[1]}` : 'Text Encoder';
+  }
+  if (id === 'audio-vae') return 'Audio VAE';
+  return COMP_ROLE_VI[c.component] || c.component || '';
+}
+
+function compBrief(r) {
+  return (r.components || []).map((c) => `${c.name}: ${fmtParams(c.params)}`).join(' · ') || '—';
+}
+
+function renderComponents(comps) {
+  const total = comps.reduce((s, c) => s + (c.params || 0), 0) || 1;
+  const maxP = Math.max(...comps.map((c) => c.params || 0)) || 1;
+  const cards = comps.map((c) => {
+    const dts = Object.entries(c.dtypes || {}).sort((x, y) => y[1] - x[1]);
+    const dtHtml = dts.length
+      ? `<span class="comp-dtypes">${dts.map(([d, n]) => `<span class="tag">${esc(d)}${dts.length > 1 ? ` ×${n}` : ''}</span>`).join('')}</span>`
+      : '';
+    const parts = c.parts || [];
+    const maxPart = Math.max(...parts.map((p) => p.params || 0)) || 1;
+    const cp = c.params || 1;
+    const partsHtml = parts.length ? `<div class="comp-parts"><div class="comp-parts-h">Module con (${parts.length})</div>` +
+      parts.map((p) => `
+        <div class="part-row" title="${esc(p.name)} — ${fmtParams(p.params)} (${(p.params / cp * 100).toFixed(1)}% của thành phần)">
+          <span class="part-name">${esc(p.name)}${p.count && p.count > 1 ? `<b class="part-count">×${p.count}</b>` : ''}</span>
+          <span class="part-bar"><span style="width:${(p.params / maxPart * 100).toFixed(1)}%"></span></span>
+          <span class="part-stat">${(p.tensors || 0).toLocaleString('vi')} t · ${fmtParams(p.params)}</span>
+        </div>`).join('') + `</div>` : '';
+    return `<div class="comp-card">
+        <div class="comp-head">
+          <span class="comp-role">${esc(compRoleLabel(c))}</span>
+          <span class="comp-name">${esc(c.name || c.id || '')}</span>
+          <span class="comp-stat">${(c.tensors || 0).toLocaleString('vi')} tensor · ${fmtParams(c.params)} · ${(c.params / total * 100).toFixed(1)}%</span>
+        </div>
+        <div class="comp-bar" title="${esc(c.name)}: ${fmtParams(c.params)}"><span style="width:${(c.params / maxP * 100).toFixed(1)}%"></span></div>
+        ${(c.detail || dtHtml) ? `<div class="comp-meta">${c.detail ? `<span>${esc(c.detail)}</span>` : ''}${dtHtml}</div>` : ''}
+        ${partsHtml}
+      </div>`;
+  }).join('');
+  return `<div class="section"><h3>Thành phần trong file (${comps.length})</h3>${cards}</div>`;
 }
 
 function renderMetaTable(meta) {
@@ -660,18 +708,9 @@ function renderResult(r, seq) {
 
   const flags = (r.flags || []).map((f) => `<span class="badge warn">⚑ ${esc(f)}</span>`).join(' ');
 
-  // thành phần (components): diffusion / text-encoder / vae — kèm số tensor & tham số
+  // thành phần (components): diffusion / text-encoder / vae — tên kiến trúc + module con
   const comps = r.components || [];
-  let compHtml = '';
-  if (comps.length) {
-    const maxP = Math.max(...comps.map((c) => c.params)) || 1;
-    compHtml = `<div class="section"><h3>Thành phần trong file</h3>` + comps.map((c) => `
-      <div class="comp-row">
-        <span class="comp-name">${esc(c.name)}</span>
-        <span class="comp-bar"><span style="width:${(c.params / maxP * 100).toFixed(1)}%"></span></span>
-        <span class="comp-stat">${(c.tensors || 0).toLocaleString('vi')} tensor · ${fmtParams(c.params)}</span>
-      </div>`).join('') + `</div>`;
-  }
+  const compHtml = comps.length ? renderComponents(comps) : '';
 
   const metaHtml = r.metadata_present
     ? `<div class="section"><h3>Metadata (${esc(r.container || 'safetensors')})</h3>${renderMetaTable(meta)}</div>` : '';

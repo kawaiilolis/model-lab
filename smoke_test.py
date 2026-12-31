@@ -23,7 +23,7 @@ def make_safetensors(header_dict, body=b''):
     return struct.pack('<Q', len(raw)) + raw + body
 
 
-def synth_header(keys, dtype='BF16', meta=None, i8_quant=False):
+def synth_header(keys, dtype='BF16', meta=None, i8_quant=False, shapes=None):
     hdr = {}
     off = 0
     for k in keys:
@@ -33,8 +33,13 @@ def synth_header(keys, dtype='BF16', meta=None, i8_quant=False):
             off += len(blob)
         else:
             dt = 'I8' if (i8_quant and k.endswith('.weight')) else dtype
-            hdr[k] = {'dtype': dt, 'shape': [4, 4], 'data_offsets': [off, off + 32]}
-            off += 32
+            shape = list((shapes or {}).get(k, [4, 4]))
+            n = 1
+            for d in shape:
+                n *= d
+            size = n * (2 if dt in ('F16', 'BF16', 'I16') else 1)
+            hdr[k] = {'dtype': dt, 'shape': shape, 'data_offsets': [off, off + size]}
+            off += size
     if meta:
         hdr['__metadata__'] = meta
     return hdr
@@ -147,6 +152,173 @@ class ProbeTests(unittest.TestCase):
         r2 = model_probe.analyze_header(synth_header(keys, meta={'ss_base_model_version': 'sdxl_base_v1-0'}))
         self.assertEqual(r2['arch']['family'], 'sdxl')
         self.assertEqual(r2['backbone'], 'unet')
+
+    def test_components_sdxl_split_and_parts(self):
+        keys = [
+            # UNet: 2 input/output blocks, out/time_embed chỉ là lớp con (không được đếm ×2)
+            'model.diffusion_model.input_blocks.0.0.weight',
+            'model.diffusion_model.input_blocks.1.0.weight',
+            'model.diffusion_model.middle_block.0.weight',
+            'model.diffusion_model.output_blocks.0.0.weight',
+            'model.diffusion_model.output_blocks.1.0.weight',
+            'model.diffusion_model.label_emb.0.0.weight',
+            'model.diffusion_model.time_embed.0.weight',
+            'model.diffusion_model.time_embed.2.weight',
+            'model.diffusion_model.out.0.weight',
+            'model.diffusion_model.out.2.weight',
+            # TE0: CLIP-L (hidden 768, 12 layers)
+            'conditioner.embedders.0.transformer.text_model.embeddings.token_embedding.weight',
+            'conditioner.embedders.0.transformer.text_model.encoder.layers.0.layer_norm1.weight',
+            'conditioner.embedders.0.transformer.text_model.encoder.layers.11.layer_norm1.weight',
+            # TE1: OpenCLIP bigG (hidden 1280, 32 resblocks)
+            'conditioner.embedders.1.model.token_embedding.weight',
+            'conditioner.embedders.1.model.transformer.resblocks.31.attn.in_proj_weight',
+            # VAE
+            'first_stage_model.encoder.conv_in.weight',
+            'first_stage_model.encoder.down.0.block.0.conv1.weight',
+            'first_stage_model.decoder.conv_in.weight',
+            'first_stage_model.decoder.up.0.block.0.conv1.weight',
+            'first_stage_model.quant_conv.weight',
+            'first_stage_model.post_quant_conv.weight',
+        ]
+        shapes = {
+            'conditioner.embedders.0.transformer.text_model.embeddings.token_embedding.weight': [49408, 768],
+            'conditioner.embedders.1.model.token_embedding.weight': [49408, 1280],
+            'first_stage_model.decoder.conv_in.weight': [512, 4, 3, 3],
+            'first_stage_model.quant_conv.weight': [8, 4, 1, 1],
+        }
+        r = model_probe.analyze_header(synth_header(keys, shapes=shapes))
+        self.assertEqual(r['arch']['family'], 'sdxl')
+        comps = {c['id']: c for c in r['components']}
+        self.assertEqual(list(comps), ['diffusion', 'te1', 'te2', 'vae'])
+        self.assertEqual(comps['diffusion']['name'], 'UNet (SDXL)')
+        self.assertEqual(comps['te1']['name'], 'CLIP-L (ViT-L/14)')
+        self.assertIn('hidden 768', comps['te1']['detail'])
+        self.assertEqual(comps['te2']['name'], 'CLIP-G (ViT-bigG/14)')
+        self.assertIn('hidden 1280', comps['te2']['detail'])
+        self.assertEqual(comps['vae']['name'], 'VAE (SDXL, latent 4)')
+        self.assertEqual(comps['te1']['tensors'], 3)
+        self.assertEqual(comps['diffusion']['dtypes'], {'BF16': 10})
+        # parts breakdown
+        dparts = {p['name']: p for p in comps['diffusion']['parts']}
+        self.assertEqual(dparts['input_blocks']['count'], 2)
+        self.assertEqual(dparts['output_blocks']['count'], 2)
+        self.assertNotIn('count', dparts['time_embed'])
+        self.assertNotIn('count', dparts['out'])
+        self.assertEqual(dparts['middle_block']['tensors'], 1)
+        vparts = {p['name']: p for p in comps['vae']['parts']}
+        self.assertEqual(vparts['encoder.down']['count'], 1)
+        self.assertEqual(vparts['quant_conv']['tensors'], 1)
+        self.assertEqual(vparts['post_quant_conv']['tensors'], 1)
+        tparts = {p['name']: p for p in comps['te1']['parts']}
+        self.assertEqual(tparts['embeddings']['tensors'], 1)
+        self.assertEqual(tparts['encoder.layers']['count'], 2)
+
+    def test_components_anima_breakdown(self):
+        keys = [
+            'model.diffusion_model.blocks.0.cross_attn.q.weight',
+            'model.diffusion_model.blocks.1.cross_attn.q.weight',
+            'model.diffusion_model.llm_adapter.blocks.0.self_attn.q_proj.weight',
+            'model.diffusion_model.llm_adapter.blocks.1.self_attn.q_proj.weight',
+            'model.diffusion_model.llm_adapter.embed.weight',
+            'model.diffusion_model.llm_adapter.norm.weight',
+            'model.diffusion_model.final_layer.linear.weight',
+            'model.diffusion_model.t_embedder.1.linear_1.weight',
+            'model.diffusion_model.t_embedder.1.linear_2.weight',
+            'model.diffusion_model.t_embedding_norm.weight',
+            'model.diffusion_model.x_embedder.proj.1.weight',
+        ]
+        r = model_probe.analyze_header(synth_header(keys))
+        self.assertEqual(r['arch']['family'], 'anima')
+        self.assertEqual(r['backbone'], 'dit')
+        self.assertEqual(len(r['components']), 1)  # single-file: vẫn breakdown module con
+        c = r['components'][0]
+        self.assertEqual((c['id'], c['name'], c['type']), ('diffusion', 'DiT (Anima)', 'dit'))
+        self.assertEqual(c['tensors'], len(keys))
+        parts = {p['name']: p for p in c['parts']}
+        self.assertEqual(parts['blocks']['count'], 2)
+        self.assertEqual(parts['llm_adapter.blocks']['count'], 2)
+        self.assertEqual(parts['llm_adapter']['tensors'], 2)
+        self.assertEqual(parts['t_embedder']['tensors'], 2)
+        self.assertNotIn('count', parts['t_embedder'])
+        self.assertIn('blocks ×2', c['detail'])
+        self.assertIn('llm_adapter.blocks ×2', c['detail'])
+
+    def test_components_moss_fingerprint_and_parts(self):
+        # layout gốc (single-stream DiT: layers.N.proj.* + shared_block_modulation)
+        orig = [
+            'model.diffusion_model.video_embedder.weight',
+            'model.diffusion_model.text_embedder.proj.weight',
+            'model.diffusion_model.text_embedder.blocks.0.weight',
+            'model.diffusion_model.text_embedder.blocks.1.weight',
+            'model.diffusion_model.shared_block_modulation.weight',
+            'model.diffusion_model.layers.0.proj.q.weight',
+            'model.diffusion_model.layers.0.proj.k.weight',
+            'model.diffusion_model.layers.1.proj.q.weight',
+            'model.diffusion_model.final_linear_video.weight',
+            'model.diffusion_model.video_head_modulation.weight',
+        ]
+        r = model_probe.analyze_header(synth_header(orig))
+        self.assertEqual(r['arch']['kind'], 'model')
+        self.assertEqual(r['arch']['family'], 'moss')
+        self.assertEqual(r['arch']['display'], 'MOSS-Image')
+        self.assertEqual(r['backbone'], 'dit')
+        c = r['components'][0]
+        self.assertEqual(c['name'], 'DiT (MOSS-Image)')
+        parts = {p['name']: p for p in c['parts']}
+        self.assertEqual(parts['layers']['count'], 2)
+        self.assertEqual(parts['text_embedder.blocks']['count'], 2)
+        self.assertEqual(parts['video_embedder']['tensors'], 1)
+        self.assertEqual(parts['final_linear_video']['tensors'], 1)
+        # layout diffusers 2D (transformer_blocks + context_refiner + block_modulation)
+        diff = [
+            'x_embedder.weight', 'context_embedder.weight', 'block_modulation.weight',
+            'context_refiner.0.weight', 'context_refiner.1.weight',
+            'transformer_blocks.0.attn.to_q.weight', 'transformer_blocks.1.attn.to_q.weight',
+            'norm_out.weight', 'proj_out.weight',
+        ]
+        r2 = model_probe.analyze_header(synth_header(diff))
+        self.assertEqual(r2['arch']['family'], 'moss')
+        c2 = r2['components'][0]
+        self.assertEqual(c2['name'], 'DiT (MOSS-Image)')
+        parts2 = {p['name']: p for p in c2['parts']}
+        self.assertEqual(parts2['transformer_blocks']['count'], 2)
+        self.assertEqual(parts2['context_refiner']['count'], 2)
+        self.assertEqual(parts2['x_embedder']['tensors'], 1)
+
+    def test_components_lora_te_split_and_moss(self):
+        keys = [
+            'lora_te1_text_model_encoder_layers_0_mlp_fc1.lora_down.weight',
+            'lora_te1_text_model_encoder_layers_0_mlp_fc1.lora_up.weight',
+            'lora_te2_text_model_encoder_layers_0_mlp_fc1.lora_down.weight',
+            'lora_unet_input_blocks_0_0_proj_in.lora_down.weight',
+            'lora_unet_output_blocks_0_0_proj_out.lora_down.weight',
+            'lora_unet_middle_block_0_proj_in.lora_down.weight',
+        ]
+        meta = {'ss_base_model_version': 'sdxl_base_v1-0'}
+        r = model_probe.analyze_header(synth_header(keys, meta=meta))
+        comps = {c['id']: c for c in r['components']}
+        self.assertEqual(list(comps), ['diffusion', 'te1', 'te2'])
+        self.assertEqual(comps['te1']['name'], 'CLIP-L (ViT-L/14)')
+        self.assertEqual(comps['te2']['name'], 'CLIP-G (ViT-bigG/14)')
+        self.assertEqual({p['name'] for p in comps['te1']['parts']}, {'encoder.layers'})
+        self.assertEqual(comps['diffusion']['name'], 'UNet (SDXL)')
+        # SD3 LoRA te3 (T5) fallback theo family + role
+        keys3 = ['lora_te3_encoder_block_0_self_attn.lora_down.weight',
+                 'lora_unet_joint_blocks_0_attn.lora_down.weight']
+        r3 = model_probe.analyze_header(synth_header(keys3, meta={'ss_base_model_version': 'sd3'}))
+        comps3 = {c['id']: c for c in r3['components']}
+        self.assertEqual(comps3['te3']['name'], 'T5-XXL')
+        # MOSS LoRA nhận diện qua layers.N.proj.q
+        moss_keys = ['diffusion_model.layers.0.proj.q.lora_A.weight',
+                     'diffusion_model.layers.1.proj.q.lora_A.weight']
+        rm = model_probe.analyze_header(synth_header(moss_keys))
+        self.assertEqual(rm['arch']['kind'], 'lora')
+        self.assertEqual(rm['arch']['family'], 'moss')
+        cm = rm['components'][0]
+        self.assertEqual(cm['name'], 'DiT (MOSS-Image)')
+        pm = {p['name']: p for p in cm['parts']}
+        self.assertEqual(pm['layers']['count'], 2)
 
     def test_quant_comfy(self):
         keys = ['model.diffusion_model.double_blocks.0.img_attn.qkv.weight',

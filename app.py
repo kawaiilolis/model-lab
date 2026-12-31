@@ -22,7 +22,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import model_probe
 
 APP_NAME = 'model-lab'
-APP_VERSION = '1.1.0'
+APP_VERSION = '1.2.0'
 ROOT = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_PORT = 8777
 UA = 'Mozilla/5.0 (ModelLab; header-probe only)'
