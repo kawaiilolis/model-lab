@@ -11,45 +11,65 @@
     --text: #e6edf3; --muted: #8b98a9; --accent: #4da3ff; --accent2: #7ee2a8;
     --warn: #e8b339; --err: #f07178; --chip: #232c3b;
   }
+  html { color-scheme: dark; }
   * { box-sizing: border-box; }
   body { margin: 0; background: var(--bg); color: var(--text);
          font: 14px/1.5 "Segoe UI", system-ui, sans-serif; }
-  header { padding: 18px 24px 10px; border-bottom: 1px solid var(--border); }
+  ::selection { background: #2c5d8f88; }
+  header { padding: 18px 24px 12px; border-bottom: 1px solid var(--border); }
+  header .wrap { max-width: 1440px; margin: 0 auto; }
   header h1 { margin: 0; font-size: 20px; }
   header h1 span { color: var(--accent); }
+  header h1 small { color: var(--muted); font-weight: 400; font-size: 12px; margin-left: 6px; }
   header p { margin: 4px 0 0; color: var(--muted); font-size: 13px; }
-  main { display: grid; grid-template-columns: 380px 1fr; gap: 16px; padding: 16px 24px; }
-  @media (max-width: 900px) { main { grid-template-columns: 1fr; } }
-  .panel { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 14px; }
+  main { display: grid; grid-template-columns: 400px minmax(0, 1fr); gap: 16px;
+         padding: 16px 24px; max-width: 1440px; margin: 0 auto; }
+  @media (max-width: 900px) {
+    main { grid-template-columns: 1fr; padding: 12px; }
+    header { padding: 14px 12px 10px; }
+  }
+  footer { max-width: 1440px; margin: 0 auto; padding: 0 24px 18px; color: var(--muted); font-size: 12px; }
+  .panel { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 14px; min-width: 0; }
   .tabs { display: flex; gap: 6px; margin-bottom: 12px; }
-  .tab { flex: 1; padding: 8px; text-align: center; border-radius: 8px; cursor: pointer;
-         background: var(--chip); color: var(--muted); border: 1px solid transparent; user-select: none; }
+  .tab { flex: 1; padding: 8px 6px; text-align: center; border-radius: 8px; cursor: pointer;
+         background: var(--chip); color: var(--muted); border: 1px solid transparent; user-select: none;
+         font: inherit; font-size: 14px; white-space: nowrap; }
+  .tab:hover { color: var(--text); border-color: var(--border); }
   .tab.active { color: var(--text); border-color: var(--accent); background: var(--panel2); }
-  input[type=text] { width: 100%; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--border);
-         background: var(--panel2); color: var(--text); outline: none; }
-  input[type=text]:focus { border-color: var(--accent); }
+  input[type=text], input[type=password], select { width: 100%; padding: 8px 10px; border-radius: 8px;
+         border: 1px solid var(--border); background: var(--panel2); color: var(--text); outline: none;
+         font: inherit; }
+  select { padding: 7px 6px; cursor: pointer; }
+  input[type=text]:focus, input[type=password]:focus, select:focus { border-color: var(--accent); }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   button { padding: 8px 14px; border-radius: 8px; border: 1px solid var(--border); cursor: pointer;
-           background: var(--chip); color: var(--text); }
+           background: var(--chip); color: var(--text); font: inherit; }
   button:hover { border-color: var(--accent); }
   button.primary { background: var(--accent); border-color: var(--accent); color: #08111f; font-weight: 600; }
+  button.primary:hover { filter: brightness(1.08); }
   button:disabled { opacity: .5; cursor: wait; }
   .row { display: flex; gap: 8px; margin-top: 8px; }
-  .row > * { flex: 1; }
-  .crumbs { display: flex; flex-wrap: wrap; gap: 4px; margin: 10px 0 6px; font-size: 12px; color: var(--muted); }
+  .row > * { flex: 1; min-width: 0; }
+  .list-tools select { flex: 0 0 148px; }
+  .crumbs { display: flex; flex-wrap: wrap; gap: 4px; margin: 10px 0 6px; font-size: 12px; color: var(--muted); word-break: break-all; }
   .crumbs a { color: var(--accent); cursor: pointer; text-decoration: none; }
-  .list { max-height: 46vh; overflow-y: auto; margin-top: 6px; }
+  .crumbs a:hover { text-decoration: underline; }
+  .list { max-height: 42vh; overflow-y: auto; margin-top: 6px; }
   .item { padding: 7px 9px; border-radius: 7px; cursor: pointer; display: flex; justify-content: space-between;
           gap: 8px; align-items: baseline; }
+  .item > span:first-child { min-width: 0; overflow-wrap: anywhere; }
   .item:hover { background: var(--panel2); }
   .item.dir { color: var(--accent); }
   .item .sz { color: var(--muted); font-size: 12px; white-space: nowrap; }
   .item.active { background: var(--panel2); outline: 1px solid var(--accent); }
   .hint { color: var(--muted); font-size: 12px; margin-top: 8px; }
   .error { color: var(--err); margin-top: 10px; white-space: pre-wrap; }
+  .error:empty { display: none; }
   .spinner { display: inline-block; width: 14px; height: 14px; border: 2px solid var(--muted);
              border-top-color: var(--accent); border-radius: 50%; animation: spin .8s linear infinite;
              vertical-align: -2px; margin-right: 6px; }
   @keyframes spin { to { transform: rotate(360deg); } }
+  @media (prefers-reduced-motion: reduce) { .spinner { animation-duration: 2.4s; } }
 
   /* result */
   .badge { display: inline-block; padding: 2px 9px; border-radius: 999px; font-size: 12px;
@@ -60,27 +80,32 @@
   .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; margin-top: 12px; }
   .card { background: var(--panel2); border: 1px solid var(--border); border-radius: 9px; padding: 10px 12px; }
   .card .k { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .04em; }
-  .card .v { font-size: 17px; font-weight: 600; margin-top: 2px; word-break: break-all; }
+  .card .v { font-size: 17px; font-weight: 600; margin-top: 2px; word-break: break-word; }
   .section { margin-top: 16px; }
   .section h3 { margin: 0 0 8px; font-size: 13px; color: var(--muted); text-transform: uppercase; letter-spacing: .05em; }
   .dtype-bar { display: flex; height: 14px; border-radius: 7px; overflow: hidden; border: 1px solid var(--border); }
   .dtype-bar div { height: 100%; }
   .legend { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 6px; font-size: 12px; color: var(--muted); }
   .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 4px; }
+  .meta-filter { margin-bottom: 6px; }
   table.meta { width: 100%; border-collapse: collapse; font-size: 13px; }
   table.meta td { padding: 5px 8px; border-bottom: 1px solid var(--border); vertical-align: top; }
   table.meta td:first-child { color: var(--muted); white-space: nowrap; width: 220px; }
   table.meta td:last-child { word-break: break-word; }
+  td.meta-val.long { cursor: pointer; text-decoration: underline dotted #4a5568; }
+  @media (max-width: 640px) {
+    table.meta td:first-child { white-space: normal; width: 40%; }
+  }
   details { margin-top: 8px; }
   summary { cursor: pointer; color: var(--accent); font-size: 13px; }
   pre.json { background: #0a0e14; border: 1px solid var(--border); border-radius: 8px; padding: 10px;
-             overflow-x: auto; font-size: 12px; max-height: 400px; }
+             overflow-x: auto; font-size: 12px; max-height: 420px; white-space: pre-wrap; word-break: break-word; }
   .tags { display: flex; flex-wrap: wrap; gap: 5px; }
   .tag { background: var(--chip); border-radius: 6px; padding: 2px 7px; font-size: 12px; color: var(--muted); }
   .filepick { max-height: 40vh; overflow-y: auto; margin-top: 8px; }
   .version { border: 1px solid var(--border); border-radius: 9px; margin-top: 8px; overflow: hidden; }
   .version > .vhead { padding: 8px 12px; background: var(--panel2); font-weight: 600; font-size: 13px;
-                      display: flex; justify-content: space-between; }
+                      display: flex; justify-content: space-between; gap: 8px; }
   .version > .vhead .bm { color: var(--muted); font-weight: 400; }
   .fname { font-weight: 600; }
 
@@ -90,31 +115,42 @@
   .picker-banner { background: #16324f; border: 1px solid #2c5d8f; color: #9fd0ff; border-radius: 8px;
                    padding: 8px 12px; margin-bottom: 10px; font-size: 13px; }
   .picker-banner a { color: var(--text); cursor: pointer; text-decoration: underline; }
+  .cmp-wrap { overflow-x: auto; }
   table.cmp { width: 100%; border-collapse: collapse; font-size: 13px; margin-top: 8px; }
   table.cmp th, table.cmp td { padding: 6px 9px; border-bottom: 1px solid var(--border); text-align: left; vertical-align: top; }
   table.cmp th { color: var(--muted); font-weight: 600; }
   table.cmp td:first-child { color: var(--muted); white-space: nowrap; width: 170px; }
   table.cmp td.diff { background: #3a2f1455; }
 
-  /* components */
+  /* components + misc */
   .comp-row { display: flex; align-items: center; gap: 10px; margin-top: 7px; }
   .comp-name { width: 165px; flex: 0 0 auto; font-size: 13px; }
   .comp-bar { flex: 1; height: 9px; background: var(--panel2); border-radius: 5px; overflow: hidden; border: 1px solid var(--border); }
   .comp-bar > span { display: block; height: 100%; background: linear-gradient(90deg, #2c5d8f, #4da3ff); }
   .comp-stat { flex: 0 0 auto; font-size: 12px; color: var(--muted); white-space: nowrap; min-width: 150px; text-align: right; }
+  @media (max-width: 560px) {
+    .comp-row { flex-wrap: wrap; }
+    .comp-name { width: auto; flex: 1 1 100%; }
+    .comp-stat { min-width: 0; text-align: left; }
+  }
+  .copy-btn { padding: 2px 8px; font-size: 11px; border-radius: 6px; margin-left: 8px; vertical-align: middle; }
+  .sha { font-size: 12px; word-break: break-all; background: #0a0e14; padding: 3px 6px; border-radius: 5px; border: 1px solid var(--border); }
+  code { background: #0a0e14; padding: 1px 5px; border-radius: 4px; font-size: 12px; }
 </style>
 </head>
 <body>
 <header>
-  <h1>🧪 Model <span>Lab</span></h1>
-  <p>Phân tích model <b>.safetensors</b> chỉ bằng đọc header — không tải file. Cảm hứng từ tính năng peek/analyze của sd.next. Hỗ trợ file cục bộ và URL CivitAI (range request).</p>
+  <div class="wrap">
+    <h1>🧪 Model <span>Lab</span> <small id="app-version"></small></h1>
+    <p>Phân tích model <b>.safetensors</b> chỉ bằng đọc header — không tải file. Cảm hứng từ tính năng peek/analyze của sd.next. Hỗ trợ file cục bộ và URL CivitAI (range request).</p>
+  </div>
 </header>
 <main>
-  <section class="panel">
-    <div class="tabs">
-      <div class="tab active" id="tab-local">📁 Cục bộ</div>
-      <div class="tab" id="tab-remote">🔗 CivitAI</div>
-      <div class="tab" id="tab-compare">⚖️ So sánh</div>
+  <section class="panel" id="left-panel">
+    <div class="tabs" role="tablist" aria-label="Chế độ">
+      <button type="button" class="tab active" id="tab-local" role="tab" aria-selected="true" aria-controls="pane-local">📁 Cục bộ</button>
+      <button type="button" class="tab" id="tab-remote" role="tab" aria-selected="false" aria-controls="pane-remote">🔗 CivitAI</button>
+      <button type="button" class="tab" id="tab-compare" role="tab" aria-selected="false" aria-controls="pane-compare">⚖️ So sánh</button>
     </div>
 
     <div id="picker-banner" class="picker-banner" style="display:none">
@@ -122,55 +158,63 @@
       <a id="picker-cancel">[hủy]</a>
     </div>
 
-    <div id="pane-local">
+    <div id="pane-local" role="tabpanel" aria-labelledby="tab-local">
       <div class="row">
-        <input type="text" id="local-path" placeholder="Dán đường dẫn đầy đủ …\model.safetensors" spellcheck="false">
-        <button class="primary" id="btn-analyze-path" style="flex:0 0 auto">Phân tích</button>
+        <input type="text" id="local-path" placeholder="Dán đường dẫn đầy đủ …\model.safetensors" spellcheck="false" autocomplete="off">
+        <button type="button" class="primary" id="btn-analyze-path" style="flex:0 0 auto">Phân tích</button>
       </div>
       <div class="row">
-        <input type="text" id="browse-dir" spellcheck="false" placeholder=" hoặc duyệt thư mục…">
-        <button id="btn-browse" style="flex:0 0 auto">Mở</button>
+        <input type="text" id="browse-dir" spellcheck="false" autocomplete="off" placeholder="Thư mục (để trống = mặc định)">
+        <button type="button" id="btn-browse" style="flex:0 0 auto">Mở</button>
       </div>
       <div class="crumbs" id="crumbs"></div>
+      <div class="row list-tools">
+        <input type="text" id="file-filter" placeholder="Lọc file theo tên…" spellcheck="false" autocomplete="off">
+        <select id="file-sort" title="Sắp xếp danh sách">
+          <option value="name">Tên A→Z</option>
+          <option value="size">Lớn nhất</option>
+          <option value="mtime">Mới sửa</option>
+        </select>
+      </div>
       <div class="list" id="file-list"></div>
-      <div class="hint">Nhấp vào file trong danh sách để phân tích ngay.</div>
+      <div class="hint">Nhấp vào file để phân tích ngay (chỉ đọc header). SHA256 được tính nền sau khi kết quả hiện ra.</div>
     </div>
 
-    <div id="pane-remote" style="display:none">
+    <div id="pane-remote" role="tabpanel" aria-labelledby="tab-remote" style="display:none">
       <div class="row">
-        <input type="text" id="civ-url" placeholder="https://civitai.com/models/… hoặc link tải" spellcheck="false">
-        <button class="primary" id="btn-resolve" style="flex:0 0 auto">Xem</button>
+        <input type="text" id="civ-url" placeholder="https://civitai.com/models/… hoặc link tải" spellcheck="false" autocomplete="off">
+        <button type="button" class="primary" id="btn-resolve" style="flex:0 0 auto">Xem</button>
       </div>
       <div class="row">
-        <input type="password" id="civ-token" placeholder="🔑 CivitAI API key (tuỳ chọn — chỉ cần cho model giới hạn tuổi/đăng nhập)" spellcheck="false">
+        <input type="password" id="civ-token" placeholder="🔑 CivitAI API key (tuỳ chọn — chỉ cần cho model giới hạn tuổi/đăng nhập)" spellcheck="false" autocomplete="off">
       </div>
       <div id="resolve-out"></div>
-      <div class="hint">Link trang model sẽ liệt kê các version + file để bạn chọn; link tải (<code>/api/download/models/…</code>) probe thẳng. Chỉ đọc vài chục KB đầu tiên.</div>
+      <div class="hint">Link trang model sẽ liệt kê các version + file để bạn chọn; link tải (<code>/api/download/models/…</code>) probe thẳng. Chỉ đọc vài chục KB đầu tiên. API key chỉ lưu trong browser của bạn (localStorage).</div>
     </div>
 
-    <div id="pane-compare" style="display:none">
+    <div id="pane-compare" role="tabpanel" aria-labelledby="tab-compare" style="display:none">
       <div class="slot">
         <div class="slot-label">Model A</div>
         <div class="row">
-          <input type="text" id="cmp-a" placeholder="Đường dẫn local hoặc URL CivitAI…" spellcheck="false">
-          <button id="btn-cmp-a" style="flex:0 0 auto" title="Chọn từ thư mục">📁</button>
+          <input type="text" id="cmp-a" placeholder="Đường dẫn local hoặc URL CivitAI…" spellcheck="false" autocomplete="off">
+          <button type="button" id="btn-cmp-a" style="flex:0 0 auto" title="Chọn từ thư mục">📁</button>
         </div>
       </div>
       <div class="slot">
         <div class="slot-label">Model B</div>
         <div class="row">
-          <input type="text" id="cmp-b" placeholder="Đường dẫn local hoặc URL CivitAI…" spellcheck="false">
-          <button id="btn-cmp-b" style="flex:0 0 auto" title="Chọn từ thư mục">📁</button>
+          <input type="text" id="cmp-b" placeholder="Đường dẫn local hoặc URL CivitAI…" spellcheck="false" autocomplete="off">
+          <button type="button" id="btn-cmp-b" style="flex:0 0 auto" title="Chọn từ thư mục">📁</button>
         </div>
       </div>
       <div class="row">
-        <button class="primary" id="btn-compare">⚖️ So sánh</button>
-        <button id="btn-swap" style="flex:0 0 auto" title="Tráo A ↔ B">↔ Tráo</button>
+        <button type="button" class="primary" id="btn-compare">⚖️ So sánh</button>
+        <button type="button" id="btn-swap" style="flex:0 0 auto" title="Tráo A ↔ B">↔ Tráo</button>
       </div>
       <div class="hint">Mỗi ô nhận cả đường dẫn local lẫn URL CivitAI (link trang model → tự chọn file <code>.safetensors</code> chính, link tải → probe thẳng). Nút 📁 mở trình duyệt file để chọn cho ô đó.</div>
     </div>
 
-    <div class="error" id="err"></div>
+    <div class="error" id="err" role="alert"></div>
   </section>
 
   <section class="panel" id="result">
@@ -180,6 +224,7 @@
     <div id="result-body" style="display:none"></div>
   </section>
 </main>
+<footer>Model Lab · chỉ bind <code>127.0.0.1</code> · Python standard library, không gửi file đi đâu cả.</footer>
 <script src="/app.js"></script>
 </body>
 </html>

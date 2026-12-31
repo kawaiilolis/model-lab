@@ -4,11 +4,11 @@ import json
 import re
 from collections import Counter
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 MAX_HEADER_BYTES = 16 * 1024 * 1024
-STRIP_PREFIXES = ('model.diffusion_model.', 'diffusion_model.', 'net.')
+STRIP_PREFIXES = ('model.diffusion_model.', 'diffusion_model.', 'net.', 'unet.', 'transformer.')
 COMPANION_PREFIXES = ('text_encoders.', 'cond_stage_model.', 'conditioner.', 'first_stage_model.',
-                      'vae.', 'vocoder.', 'audio_vae.')
+                      'text_encoder.', 'clip.', 'tokenizer.', 'vae.', 'vocoder.', 'audio_vae.')
 LORA_SUFFIXES = ('.lora_down.weight', '.lora_up.weight', '.lora_A.weight', '.lora_B.weight',
                  '.hada_w1_a', '.lokr_w1', '.lokr_w2', '.dora_scale', '.diff', '.diff_b')
 
@@ -34,6 +34,8 @@ FINGERPRINTS = (
     ArchFingerprint('qwen', 'Qwen Image', (r'^transformer_blocks\.\d+\.img_mlp', r'^time_text_embed\.'),
                        forbidden=(r'audio_attn', r'^modulation\.')),
     ArchFingerprint('krea2', 'Krea 2', (r'^blocks\.\d+\.attn', r'^txtfusion\.')),
+    ArchFingerprint('wanai-animate', 'Wan 2.2 Animate', (r'^blocks\.\d+\.cross_attn', r'^patch_embedding\.',
+                                                         r'^face_adapter\.|^motion_encoder\.|^pose_patch_embedding\.')),
     ArchFingerprint('wanai', 'Wan Video', (r'^blocks\.\d+\.cross_attn', r'^blocks\.\d+\.self_attn',
                                            r'^patch_embedding\.', r'^time_projection\.'),
                     forbidden=(r'^face_adapter\.', r'^motion_encoder\.', r'^pose_patch_embedding\.', r'^llm_adapter\.')),
@@ -50,7 +52,9 @@ FAMILY_NAME_HINTS = (
     ('stable-diffusion-3', 'sd3'), ('sd3', 'sd3'),
     ('stable-diffusion-v1', 'sd'), ('sd-v1', 'sd'), ('sd_v1', 'sd'), ('sd15', 'sd'), ('sd1.5', 'sd'), ('sd2', 'sd'),
     ('flux.2', 'f2'), ('flux2', 'f2'), ('klein', 'f2'), ('chroma', 'chroma'), ('flux', 'f1'),
-    ('krea', 'krea2'), ('qwen-image-2.1', 'qwen21'), ('qwen', 'qwen'), ('wan', 'wanai'), ('anima', 'anima'),
+    ('krea', 'krea2'), ('qwen-image-2.1', 'qwen21'), ('qwen', 'qwen'),
+    ('wan2.2-animate', 'wanai-animate'), ('wan-animate', 'wanai-animate'), ('wananimate', 'wanai-animate'),
+    ('wan', 'wanai'), ('anima', 'anima'),
     ('ideogram', 'ideogram4'), ('z-image', 'zimage'), ('zimage', 'zimage'),
     ('ernie', 'ernieimage'), ('ltx', 'ltxvideo'),
 )
@@ -62,6 +66,9 @@ LORA_KEY_HINTS = (
     ('double_blocks', 'f1'),
     ('joint_blocks', 'sd3'),
     ('llm_adapter', 'anima'),
+    ('face_adapter', 'wanai-animate'),
+    ('motion_encoder', 'wanai-animate'),
+    ('pose_patch_embedding', 'wanai-animate'),
     ('cross_attn', 'wanai'),
     ('gate_layer', 'qwen21'),
     ('img_mlp', 'qwen'),
@@ -112,10 +119,18 @@ def detect_kind(inner_keys):
     vae_keys = top.get('encoder', 0) + top.get('decoder', 0) + top.get('quant_conv', 0) + top.get('post_quant_conv', 0)
     if total > 0 and top.get('decoder', 0) > 0 and vae_keys > total * 0.9:
         return 'vae'
-    diffusion_core = any(k.startswith(('input_blocks', 'double_blocks', 'blocks.', 'layers.',
-                                       'transformer_blocks', 'joint_blocks')) for k in inner_keys)
-    llm_markers = any(('.mlp.gate_proj' in k or 'embed_tokens' in k or '.DenseReluDense.' in k) for k in inner_keys) \
+    llm_markers = any(('.mlp.gate_proj' in k or '.mlp.down_proj' in k or '.mlp.up_proj' in k
+                       or 'embed_tokens' in k or '.DenseReluDense.' in k
+                       or '.self_attn.q_proj' in k or '.self_attn.k_proj' in k) for k in inner_keys) \
         or top.get('shared', 0) > 0
+    # 'layers.' dùng cho cả DiT (Z-Image/Ernie/Ideogram) lẫn LLM đứng riêng (Llama text-encoder):
+    # chỉ coi là lõi diffusion khi có marker attention/ffn kiểu DiT hoặc không giống LLM.
+    dit_layers = any(re.search(r'^layers\.\d+\.(attention|self_attention|feed_forward|adaLN)', k)
+                     for k in inner_keys)
+    diffusion_core = any(k.startswith(('input_blocks', 'double_blocks', 'blocks.',
+                                       'transformer_blocks', 'joint_blocks',
+                                       'down_blocks', 'up_blocks')) for k in inner_keys) \
+        or (any(k.startswith('layers.') for k in inner_keys) and (dit_layers or not llm_markers))
     if not diffusion_core and llm_markers:
         return 'text-encoder'
     return 'model'
@@ -125,7 +140,7 @@ def detect_kind(inner_keys):
 FAMILY_BACKBONE = {
     'sd': 'unet', 'sdxl': 'unet',
     'sd3': 'dit', 'f1': 'dit', 'f2': 'dit', 'chroma': 'dit', 'qwen': 'dit',
-    'qwen21': 'dit', 'krea2': 'dit', 'wanai': 'dit', 'anima': 'dit',
+    'qwen21': 'dit', 'krea2': 'dit', 'wanai': 'dit', 'wanai-animate': 'dit', 'anima': 'dit',
     'ernieimage': 'dit', 'zimage': 'dit', 'ltxvideo': 'dit', 'ideogram4': 'dit',
 }
 UNET_CORE_MARKERS = ('input_blocks.', 'middle_block.', 'output_blocks.', 'down_blocks.', 'up_blocks.')
@@ -193,22 +208,27 @@ def classify_component(key):
         return 'vae'
     if key.startswith(('text_encoders.', 'cond_stage_model.', 'conditioner.', 'text_encoder.', 'clip.', 'tokenizer.')):
         return 'text-encoder'
-    # 2) LoRA target (đặt tên bằng gạch dưới)
-    if key.startswith('lora_') or key.endswith(('.lora_down.weight', '.lora_up.weight',
-                                                 '.lora_A.weight', '.lora_B.weight', '.lora.weight')):
+    # 2) LoRA target (đặt tên bằng gạch dưới) — gồm cả LoKr/LoHa/DoRA
+    if key.startswith('lora_') or key.endswith(LORA_SUFFIXES + ('.lora.weight',)) \
+       or '.lora_down.' in key or '.lora_up.' in key or '.lora.down.' in key \
+       or '.lora.up.' in key or '.lora_A.' in key or '.lora_B.' in key:
         if re.search(r'lora_(te1|te2|te3|te|text|clip|context)|text_model|text_encoder|cond_stage', key):
             return 'text-encoder'
         return 'diffusion'
-    # 3) marker đặc trưng DiT/UNet (bắt cả format diffusers không wrapper)
-    if any(s in key for s in DIT_SPECIFIC) or any(s in key for s in UNET_SPECIFIC):
-        return 'diffusion'
-    # 4) VAE độc lập (cấu trúc)
+    # 3) VAE độc lập (cấu trúc) — PHẢI đứng trước marker UNet vì decoder.up_blocks
+    #    của VAE diffusers cũng chứa "up_blocks" (trùng UNET_SPECIFIC).
     inner = strip_key(key)
     if inner.startswith(('encoder.', 'decoder.', 'quant_conv', 'post_quant_conv', 'vq', 'vae')):
         return 'vae'
+    # 4) marker đặc trưng DiT/UNet (bắt cả format diffusers không wrapper)
+    if any(s in key for s in DIT_SPECIFIC) or any(s in key for s in UNET_SPECIFIC):
+        return 'diffusion'
     # 5) text-encoder / LLM độc lập (cấu trúc, dùng lại marker của detect_kind)
-    if any(m in inner for m in ('.mlp.gate_proj', 'embed_tokens', '.DenseReluDense.', 'word_embeddings',
-                                'text_model_encoder_layers', '.shared.weight', 'tokencizer')) \
+    if any(m in inner for m in ('.mlp.gate_proj', '.mlp.down_proj', '.mlp.up_proj', 'embed_tokens',
+                                '.DenseReluDense.', 'word_embeddings', 'text_model_encoder_layers',
+                                '.shared.weight', 'tokencizer',
+                                '.self_attn.q_proj', '.self_attn.k_proj', '.self_attn.v_proj',
+                                '.self_attn.o_proj', 'input_layernorm', 'post_attention_layernorm')) \
        or inner.startswith(('shared.', 'text_model.', 'word_embeddings.', 'tokencizer.')):
         return 'text-encoder'
     return 'other'
@@ -217,9 +237,14 @@ def classify_component(key):
 def detect_components(header):
     """Chia file thành các nhóm thành phần kèm số tensor/tham số. Trả về list đã sắp xếp."""
     entries = {k: v for k, v in header.items() if k != '__metadata__' and isinstance(v, dict)}
+    # file chỉ có text-encoder / VAE đứng riêng: key nội bộ (other) thuộc về chính nó
+    file_kind = detect_kind([strip_key(k) for k in entries])
+    fallback = {'text-encoder': 'text-encoder', 'vae': 'vae'}.get(file_kind)
     buckets = {}
     for k, v in entries.items():
         label = classify_component(k)
+        if label == 'other' and fallback:
+            label = fallback
         b = buckets.setdefault(label, {'tensors': 0, 'params': 0, 'dtypes': Counter()})
         b['tensors'] += 1
         b['params'] += _count_params(v.get('shape'))
@@ -356,7 +381,13 @@ def analyze_header(header):
             continue
         n = 1
         for dim in shape:
-            n *= int(dim)
+            try:
+                n *= int(dim)
+            except (TypeError, ValueError):
+                n = 0
+                break
+        if n <= 0:
+            continue
         params += n
         if not strip_key(k).startswith(COMPANION_PREFIXES) and v.get('dtype'):
             core_elements[v['dtype']] += n
@@ -375,6 +406,8 @@ def analyze_header(header):
         flags.append('companion_bundled')
     if quant['scheme'] == 'comfy_quant':
         flags.append('comfy_marker')
+    if arch['family'] == 'wanai' and arch['variant'] is None:
+        flags.append('role_ambiguous')
     if arch['kind'] == 'lora' and 0 < arch['confidence'] < 0.9:
         flags.append('lora_base_inferred')
     return {
@@ -415,11 +448,22 @@ def read_safetensors_header(path):
         magic = f.read(4)
         if magic == b'GGUF':
             raise ValueError('Đây là file GGUF — mini app hiện chỉ hỗ trợ .safetensors')
+        if magic[:2] == b'PK':
+            raise ValueError('Đây là file zip/PyTorch (.ckpt?) — mini app chỉ hỗ trợ .safetensors')
         f.seek(0)
         header_len = int.from_bytes(f.read(8), 'little')
         if header_len <= 0 or header_len > MAX_HEADER_BYTES:
             raise ValueError(f'header length bất thường: {header_len} (không phải safetensors?)')
-        return json.loads(f.read(header_len).decode('utf-8'))
+        raw = f.read(header_len)
+        if len(raw) < header_len:
+            raise ValueError(f'header bị cụt: chỉ đọc được {len(raw)}/{header_len} byte')
+        try:
+            header = json.loads(raw.decode('utf-8'))
+        except (UnicodeDecodeError, json.JSONDecodeError) as e:
+            raise ValueError(f'header JSON không hợp lệ: {e}')
+        if not isinstance(header, dict):
+            raise ValueError('header safetensors không hợp lệ (JSON không phải object)')
+        return header
 
 
 def comfy_marker_format(path):
@@ -447,9 +491,9 @@ def comfy_marker_format(path):
 def probe_safetensors_file(path, with_marker=True):
     try:
         header = read_safetensors_header(path)
+        result = analyze_header(header)
     except Exception as e:
         return error_result(str(e), 'corrupt_header')
-    result = analyze_header(header)
     if with_marker and result['quant']['scheme'] == 'comfy_quant':
         fmt = comfy_marker_format(path)
         if fmt:

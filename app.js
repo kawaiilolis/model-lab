@@ -6,8 +6,9 @@ const errBox = $('err');
 // ---------------------------------------------------------------- helpers
 
 function fmtBytes(n) {
-  if (n == null) return '—';
-  const u = ['B', 'KB', 'MB', 'GB'];
+  if (n == null || Number.isNaN(Number(n))) return '—';
+  n = Number(n);
+  const u = ['B', 'KB', 'MB', 'GB', 'TB'];
   let i = 0;
   while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; }
   return `${n.toFixed(i ? 1 : 0)} ${u[i]}`;
@@ -15,6 +16,7 @@ function fmtBytes(n) {
 
 function fmtParams(n) {
   if (!n) return '—';
+  if (n >= 1e12) return `${(n / 1e12).toFixed(2)}T`;
   if (n >= 1e9) return `${(n / 1e9).toFixed(2)}B`;
   if (n >= 1e6) return `${(n / 1e6).toFixed(1)}M`;
   if (n >= 1e3) return `${(n / 1e3).toFixed(1)}K`;
@@ -23,32 +25,129 @@ function fmtParams(n) {
 
 const KIND_VI = { model: 'Model/Checkpoint', lora: 'LoRA', vae: 'VAE', 'text-encoder': 'Text Encoder' };
 const BACKBONE_VI = { unet: 'UNet', dit: 'DiT / Transformer' };
-const DTYPE_COLORS = { F32: '#4da3ff', F16: '#7ee2a8', BF16: '#c792ea', F8_E4M3: '#e8b339', F8_E5M2: '#f07178', I8: '#8b98a9', U8: '#8b98a9' };
+const DTYPE_COLORS = {
+  F32: '#4da3ff', F16: '#7ee2a8', BF16: '#c792ea', F64: '#2f6fb3',
+  F8_E4M3: '#e8b339', F8_E5M2: '#f07178', F8_E8M0: '#b58d3c',
+  I8: '#8b98a9', U8: '#8b98a9', I16: '#6d7b8d', I32: '#5b6b8d', I64: '#4d5c6d',
+  BOOL: '#55606d', F4: '#d98b4a',
+};
+const DTYPE_FALLBACK = ['#7f8c8d', '#a1887f', '#90a4ae', '#bcaaa4', '#80cbc4'];
+
+function dtypeColor(d, i = 0) {
+  return DTYPE_COLORS[d] || DTYPE_FALLBACK[i % DTYPE_FALLBACK.length];
+}
 
 function esc(s) {
-  return String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
 
 function setErr(msg) { errBox.textContent = msg || ''; }
 
 function busy(btn, on, label = 'Đang phân tích…') {
-  if (on) { btn.dataset.orig = btn.textContent; btn.disabled = true; btn.innerHTML = `<span class="spinner"></span>${label}`; }
+  if (on) { btn.dataset.orig = btn.textContent; btn.disabled = true; btn.innerHTML = `<span class="spinner"></span>${esc(label)}`; }
   else { btn.disabled = false; btn.textContent = btn.dataset.orig || btn.textContent; }
 }
 
-async function api(url) {
-  const r = await fetch(url);
-  const j = await r.json();
+function copyBtn(text, label = 'Copy') {
+  return `<button type="button" class="copy-btn" data-copy="${esc(text)}">${esc(label)}</button>`;
+}
+
+async function parseJsonResponse(r) {
+  const text = await r.text();
+  let j;
+  try { j = text ? JSON.parse(text) : {}; } catch (e) { throw new Error(`Phản hồi không hợp lệ (HTTP ${r.status})`); }
   if (!j.ok) throw new Error(j.error || `HTTP ${r.status}`);
   return j;
+}
+
+async function api(url) {
+  return parseJsonResponse(await fetch(url));
 }
 
 async function apiPost(url, body) {
   const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
-  const j = await r.json();
-  if (!j.ok) throw new Error(j.error || `HTTP ${r.status}`);
-  return j;
+  return parseJsonResponse(r);
 }
+
+// ---------------------------------------------------------------- global event wiring
+
+let metaFull = new Map();
+let metaSeq = 0;
+const rawStore = new Map();
+let rawSeq = 0;
+
+function jsonDetails(label, obj) {
+  const id = 'raw-' + (++rawSeq);
+  rawStore.set(id, obj);
+  return `<details class="lazy-json" data-raw="${id}"><summary>${esc(label)}</summary><pre class="json"></pre></details>`;
+}
+
+async function copyToClipboard(btn) {
+  const text = btn.dataset.copy || '';
+  let ok = false;
+  try { await navigator.clipboard.writeText(text); ok = true; }
+  catch (e) {
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
+      document.body.appendChild(ta); ta.select();
+      ok = document.execCommand('copy');
+      ta.remove();
+    } catch (e2) { ok = false; }
+  }
+  if (!btn.dataset.label) btn.dataset.label = btn.textContent;
+  btn.textContent = ok ? '✓ Đã copy' : '✗ Lỗi copy';
+  clearTimeout(btn._t);
+  btn._t = setTimeout(() => { btn.textContent = btn.dataset.label; }, 1400);
+}
+
+document.addEventListener('click', (e) => {
+  const copyEl = e.target.closest('[data-copy]');
+  if (copyEl) { copyToClipboard(copyEl); return; }
+  const td = e.target.closest('td.meta-val.long');
+  if (td) {
+    if (td.classList.contains('open')) {
+      td.classList.remove('open');
+      if (td.dataset.short != null) td.textContent = td.dataset.short;
+    } else {
+      td.dataset.short = td.textContent;
+      td.classList.add('open');
+      const full = metaFull.get(Number(td.dataset.meta));
+      if (full != null) td.textContent = full;
+    }
+  }
+});
+
+document.addEventListener('input', (e) => {
+  const t = e.target;
+  if (!t || t.id !== 'meta-filter') return;
+  const table = $('meta-table');
+  if (!table) return;
+  const q = t.value.trim().toLowerCase();
+  let shown = 0;
+  table.querySelectorAll('tbody tr').forEach((tr) => {
+    const hit = !q || (tr.dataset.search || '').includes(q);
+    tr.style.display = hit ? '' : 'none';
+    if (hit) shown++;
+  });
+  const c = $('meta-count');
+  if (c) c.textContent = String(shown);
+});
+
+// `toggle` không bubble nhưng vẫn đi qua capture phase
+document.addEventListener('toggle', (e) => {
+  const d = e.target;
+  if (!d || !d.classList || !d.classList.contains('lazy-json') || !d.open || d.dataset.loaded) return;
+  const pre = d.querySelector('pre.json');
+  const obj = rawStore.get(d.dataset.raw);
+  if (!pre || obj === undefined) return;
+  const text = JSON.stringify(obj, null, 2);
+  pre.textContent = text;
+  const btn = document.createElement('button');
+  btn.type = 'button'; btn.className = 'copy-btn'; btn.textContent = 'Copy JSON'; btn.dataset.copy = text;
+  d.insertBefore(btn, pre);
+  d.dataset.loaded = '1';
+}, true);
 
 // ---------------------------------------------------------------- tabs
 
@@ -58,9 +157,11 @@ function switchTab(tabId) { $(tabId).click(); }
 
 for (const [tabId, paneId] of TAB_PANES) {
   $(tabId).addEventListener('click', () => {
-    document.querySelectorAll('.tab').forEach((t) => t.classList.remove('active'));
+    document.querySelectorAll('.tab').forEach((t) => { t.classList.remove('active'); t.setAttribute('aria-selected', 'false'); });
     $(tabId).classList.add('active');
+    $(tabId).setAttribute('aria-selected', 'true');
     for (const [, pid] of TAB_PANES) $(pid).style.display = pid === paneId ? '' : 'none';
+    if (tabId !== 'tab-local' && pickerTarget) cancelPick();
     setErr('');
   });
 }
@@ -68,76 +169,156 @@ for (const [tabId, paneId] of TAB_PANES) {
 // ---------------------------------------------------------------- local browse
 
 let currentDir = '';
+let dirData = null;
+let fileQuery = '';
+
+function joinPath(base, name) {
+  if (!base) return name;
+  const sep = base.includes('/') && !base.includes('\\') ? '/' : '\\';
+  return /[\\/]$/.test(base) ? base + name : base + sep + name;
+}
+
+function renderFileList() {
+  const list = $('file-list');
+  list.innerHTML = '';
+  if (!dirData) return;
+  if (dirData.parent) {
+    const up = document.createElement('div');
+    up.className = 'item dir';
+    up.textContent = '⬆ ..';
+    up.onclick = () => browse(dirData.parent);
+    list.appendChild(up);
+  }
+  for (const d of dirData.dirs || []) {
+    const el = document.createElement('div');
+    el.className = 'item dir';
+    el.textContent = `📁 ${d}`;
+    el.onclick = () => browse(joinPath(dirData.dir, d));
+    list.appendChild(el);
+  }
+  const sort = $('file-sort').value;
+  let files = (dirData.files || []).slice();
+  const q = fileQuery.trim().toLowerCase();
+  if (q) files = files.filter((f) => f.name.toLowerCase().includes(q));
+  if (sort === 'size') files.sort((a, b) => b.size - a.size);
+  else if (sort === 'mtime') files.sort((a, b) => (b.mtime || 0) - (a.mtime || 0));
+  for (const f of files) {
+    const el = document.createElement('div');
+    el.className = 'item';
+    el.innerHTML = `<span>📄 ${esc(f.name)}</span><span class="sz">${fmtBytes(f.size)}</span>`;
+    el.onclick = () => {
+      if (pickerTarget) {
+        $('cmp-' + pickerTarget.toLowerCase()).value = f.path;
+        cancelPick();
+        switchTab('tab-compare');
+        return;
+      }
+      analyzeLocal(f.path, el);
+    };
+    list.appendChild(el);
+  }
+  if (!(dirData.dirs || []).length && !files.length) {
+    const hint = document.createElement('div');
+    hint.className = 'hint';
+    hint.textContent = q ? 'Không có file nào khớp bộ lọc.' : 'Thư mục không có file .safetensors nào.';
+    list.appendChild(hint);
+  }
+}
 
 async function browse(dir) {
   try {
-    const j = await api(`/api/browse?dir=${encodeURIComponent(dir)}`);
+    const j = await api(`/api/browse?dir=${encodeURIComponent(dir || '')}`);
+    dirData = j;
     currentDir = j.dir;
     $('browse-dir').value = j.dir;
-    renderCrumbs(j.dir, j.parent);
-    const list = $('file-list');
-    list.innerHTML = '';
-    if (j.parent) {
-      const up = document.createElement('div');
-      up.className = 'item dir';
-      up.textContent = '⬆ ..';
-      up.onclick = () => browse(j.parent);
-      list.appendChild(up);
-    }
-    for (const d of j.dirs) {
-      const el = document.createElement('div');
-      el.className = 'item dir';
-      el.textContent = `📁 ${d}`;
-      el.onclick = () => browse(`${j.dir}\\${d}`);
-      list.appendChild(el);
-    }
-    for (const f of j.files) {
-      const el = document.createElement('div');
-      el.className = 'item';
-      el.innerHTML = `<span>📄 ${esc(f.name)}</span><span class="sz">${fmtBytes(f.size)}</span>`;
-      el.onclick = () => {
-        if (pickerTarget) {
-          $('cmp-' + pickerTarget.toLowerCase()).value = f.path;
-          cancelPick();
-          switchTab('tab-compare');
-          return;
-        }
-        analyzeLocal(f.path, el);
-      };
-      list.appendChild(el);
-    }
-    if (!j.dirs.length && !j.files.length) list.innerHTML = '<div class="hint">Thư mục không có file .safetensors nào.</div>';
-    setErr('');
+    renderCrumbs(j.dir);
+    if (fileQuery) { fileQuery = ''; $('file-filter').value = ''; }
+    renderFileList();
   } catch (e) { setErr(e.message); }
 }
 
-function renderCrumbs(dir, parent) {
-  const parts = dir.split('\\');
+function renderCrumbs(dir) {
   const c = $('crumbs');
   c.innerHTML = '';
-  parts.forEach((p, i) => {
-    if (i) c.appendChild(document.createTextNode('\\'));
-    const a = document.createElement('a');
-    a.textContent = p;
-    a.onclick = () => browse(parts.slice(0, i + 1).join('\\'));
-    c.appendChild(a);
-  });
+  if (!dir) return;
+  if (/^[A-Za-z]:/.test(dir)) {
+    const parts = dir.split('\\').filter((p) => p !== '');
+    let acc = '';
+    parts.forEach((p, i) => {
+      if (i) c.appendChild(document.createTextNode('\\'));
+      acc = i === 0 ? `${p}\\` : acc.replace(/\\$/, '') + '\\' + p;
+      const a = document.createElement('a');
+      a.textContent = p;
+      const target = acc;
+      a.onclick = () => browse(target);
+      c.appendChild(a);
+    });
+  } else {
+    const root = document.createElement('a');
+    root.textContent = '/';
+    root.onclick = () => browse('/');
+    c.appendChild(root);
+    let acc = '';
+    for (const p of dir.split('/').filter(Boolean)) {
+      acc += '/' + p;
+      const sep = document.createElement('span');
+      sep.textContent = '/';
+      c.appendChild(sep);
+      const a = document.createElement('a');
+      a.textContent = p;
+      const target = acc;
+      a.onclick = () => browse(target);
+      c.appendChild(a);
+    }
+  }
 }
 
 $('btn-browse').onclick = () => browse($('browse-dir').value.trim() || currentDir);
 $('browse-dir').addEventListener('keydown', (e) => { if (e.key === 'Enter') browse($('browse-dir').value.trim()); });
+$('file-filter').addEventListener('input', (e) => { fileQuery = e.target.value; renderFileList(); });
+$('file-sort').addEventListener('change', renderFileList);
 
 // ---------------------------------------------------------------- analyze
 
-async function analyzeLocal(path, el, withHash = true) {
+let reqSeq = 0; // tăng mỗi lần phân tích — bỏ qua response cũ về muộn
+
+function maybeScrollResult() {
+  if (window.matchMedia && window.matchMedia('(max-width: 900px)').matches) {
+    const el = $('result');
+    if (el && el.scrollIntoView) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+}
+
+async function fetchHash(path, seq) {
+  const box = $('sha-box');
+  if (!box) return;
+  box.innerHTML = '<span class="spinner"></span><span class="hint" style="margin:0">đang tính SHA256 (đọc toàn bộ file)…</span>';
+  try {
+    const j = await api(`/api/hash?path=${encodeURIComponent(path)}`);
+    if (seq !== reqSeq) return;
+    const b = $('sha-box');
+    if (b) b.innerHTML = `<code class="sha">${esc(j.sha256)}</code>${copyBtn(j.sha256)}${j.cached ? ' <span class="badge">cache</span>' : ''}`;
+  } catch (e) {
+    if (seq !== reqSeq) return;
+    const b = $('sha-box');
+    if (b) b.innerHTML = `<span class="hint" style="margin:0">Không tính được SHA256: ${esc(e.message)}</span>`;
+  }
+}
+
+async function analyzeLocal(path, el, withHash = false) {
   document.querySelectorAll('.item.active').forEach((x) => x.classList.remove('active'));
   if (el) el.classList.add('active');
   setErr('');
-  showLoading(`Đang đọc header của <b>${esc(path.split('\\').pop())}</b>…`);
+  const my = ++reqSeq;
+  showLoading(`Đang đọc header của <b>${esc(path.split(/[\\/]/).pop())}</b>…`);
   try {
     const j = await api(`/api/analyze?path=${encodeURIComponent(path)}&hash=${withHash ? 1 : 0}`);
-    renderResult(j);
-  } catch (e) { setErr(e.message); showEmpty(); }
+    if (my !== reqSeq) return;
+    renderResult(j, my);
+  } catch (e) {
+    if (my !== reqSeq) return;
+    setErr(e.message); showEmpty();
+  }
 }
 
 $('btn-analyze-path').onclick = () => {
@@ -157,14 +338,20 @@ function civToken() {
 $('btn-resolve').onclick = resolveUrl;
 $('civ-url').addEventListener('keydown', (e) => { if (e.key === 'Enter') resolveUrl(); });
 
+function resolveApiUrl(url, token) {
+  return `/api/resolve?url=${encodeURIComponent(url)}${token ? `&token=${encodeURIComponent(token)}` : ''}`;
+}
+
 async function resolveUrl() {
   const url = $('civ-url').value.trim();
   if (!url) return;
   setErr('');
   const out = $('resolve-out');
   out.innerHTML = '<div class="hint"><span class="spinner"></span>Đang truy vấn CivitAI…</div>';
+  const btn = $('btn-resolve');
+  busy(btn, true, 'Đang xem…');
   try {
-    const j = await api(`/api/resolve?url=${encodeURIComponent(url)}`);
+    const j = await api(resolveApiUrl(url, civToken()));
     if (j.type === 'file') {
       out.innerHTML = '';
       probeRemote(j.url, j.name);
@@ -172,6 +359,11 @@ async function resolveUrl() {
       renderModelPicker(j);
     }
   } catch (e) { out.innerHTML = ''; setErr(e.message); }
+  finally { busy(btn, false); }
+}
+
+function isSafetensorsFile(f) {
+  return (f.name || '').toLowerCase().endsWith('.safetensors');
 }
 
 function renderModelPicker(model) {
@@ -191,8 +383,9 @@ function renderModelPicker(model) {
     for (const f of v.files || []) {
       const el = document.createElement('div');
       el.className = 'item';
-      const isSt = (f.name || '').toLowerCase().endsWith('.safetensors');
-      el.innerHTML = `<span><span class="fname">${esc(f.name || `file #${f.id}`)}</span>${f.primary ? ' ⭐' : ''}${isSt ? '' : ' <span class="badge warn">không phải .safetensors</span>'}</span><span class="sz">${fmtBytes((f.sizeKB || 0) * 1024)}</span>`;
+      const isSt = isSafetensorsFile(f);
+      const typeBadge = f.type && f.type !== 'Model' ? ` <span class="badge">${esc(f.type)}</span>` : '';
+      el.innerHTML = `<span><span class="fname">${esc(f.name || `file #${f.id}`)}</span>${f.primary ? ' ⭐' : ''}${typeBadge}${isSt ? '' : ' <span class="badge warn">không phải .safetensors</span>'}</span><span class="sz">${fmtBytes((f.sizeKB || 0) * 1024)}</span>`;
       el.onclick = () => probeRemote(f.downloadUrl, f.name);
       fl.appendChild(el);
     }
@@ -201,23 +394,27 @@ function renderModelPicker(model) {
   }
   // preselect theo modelVersionId trong URL nếu có
   if (model.preselected_version) {
-    const idx = vers.findIndex((v) => v.id === model.preselected_version);
-    if (idx >= 0) {
-      const first = vers[idx].files && vers[idx].files[0];
-      if (first && first.downloadUrl) probeRemote(first.downloadUrl, first.name);
-    }
+    const v = vers.find((x) => x.id === model.preselected_version);
+    const files = (v && v.files) || [];
+    const f = files.find((x) => isSt(x) && x.primary) || files.find(isSt);
+    if (f && f.downloadUrl) probeRemote(f.downloadUrl, f.name);
   }
 }
 
 async function probeRemote(url, name) {
   if (!url) return;
   setErr('');
+  const my = ++reqSeq;
   showLoading(`Đang đọc header từ xa: <b>${esc(name || url)}</b><br><span style="font-size:12px">chỉ vài chục KB đầu, không tải file</span>`);
   try {
     const j = await apiPost('/api/analyze-remote', { url, token: civToken() });
+    if (my !== reqSeq) return;
     j.name = name || j.name;
-    renderResult(j);
-  } catch (e) { setErr(e.message); showEmpty(); }
+    renderResult(j, my);
+  } catch (e) {
+    if (my !== reqSeq) return;
+    setErr(e.message); showEmpty();
+  }
 }
 
 // ---------------------------------------------------------------- compare
@@ -256,15 +453,14 @@ async function loadSlot(value) {
   if (!/^https?:\/\//i.test(value)) {
     return api(`/api/analyze?path=${encodeURIComponent(value)}&hash=0`);
   }
-  const j = await api(`/api/resolve?url=${encodeURIComponent(value)}`);
+  const j = await api(resolveApiUrl(value, civToken()));
   let url = j.url;
   let name = j.name;
   if (j.type === 'model') {
     const vers = j.versions || [];
     const v = vers.find((x) => x.id === j.preselected_version) || vers[0];
     const files = (v && v.files) || [];
-    const isSt = (f) => (f.name || '').toLowerCase().endsWith('.safetensors');
-    const f = files.find((x) => isSt(x) && x.primary) || files.find(isSt) || files[0];
+    const f = files.find((x) => isSafetensorsFile(x) && x.primary) || files.find(isSafetensorsFile) || files[0];
     if (!f || !f.downloadUrl) throw new Error(`Model "${j.name}" không có file nào để phân tích`);
     url = f.downloadUrl;
     name = `${j.name} — ${f.name}`;
@@ -280,12 +476,17 @@ async function runCompare() {
   if (!va || !vb) { setErr('Cần điền cả Model A và Model B (đường dẫn local hoặc URL CivitAI).'); return; }
   setErr('');
   const btn = $('btn-compare');
+  const my = ++reqSeq;
   busy(btn, true, 'Đang phân tích…');
   showLoading('Đang phân tích cả hai model…');
   try {
     const [a, b] = await Promise.all([loadSlot(va), loadSlot(vb)]);
+    if (my !== reqSeq) return;
     renderCompare(a, b);
-  } catch (e) { setErr(e.message); showEmpty(); }
+  } catch (e) {
+    if (my !== reqSeq) return;
+    setErr(e.message); showEmpty();
+  }
   finally { busy(btn, false); }
 }
 
@@ -336,7 +537,7 @@ function renderCompare(a, b) {
     ['Cờ', (r) => (r.flags || []).join(', ') || '—'],
   ];
   let diffCount = 0;
-  let html = '<table class="cmp"><thead><tr><th></th><th>A</th><th>B</th></tr></thead><tbody>';
+  let html = '<div class="cmp-wrap"><table class="cmp"><thead><tr><th></th><th>A</th><th>B</th></tr></thead><tbody>';
   for (const [label, fn] of rows) {
     let va2, vb2;
     try { va2 = String(fn(a)); } catch { va2 = '?'; }
@@ -345,7 +546,8 @@ function renderCompare(a, b) {
     if (diff) diffCount++;
     html += `<tr><td>${esc(label)}</td><td class="${diff ? 'diff' : ''}">${esc(va2)}</td><td class="${diff ? 'diff' : ''}">${esc(vb2)}</td></tr>`;
   }
-  html += '</tbody></table>';
+  html += '</tbody></table></div>';
+  rawStore.clear();
   box.innerHTML = `
     <h2 style="margin:0 0 4px;font-size:16px">⚖️ So sánh model</h2>
     <div style="color:var(--muted);font-size:12px;word-break:break-all">
@@ -356,9 +558,10 @@ function renderCompare(a, b) {
       : '✓ Hai model giống hệt nhau trên mọi tiêu chí'}</span></div>
     ${html}
     <div class="section">
-      <details><summary>JSON thô A</summary><pre class="json">${esc(JSON.stringify(a, null, 2))}</pre></details>
-      <details><summary>JSON thô B</summary><pre class="json">${esc(JSON.stringify(b, null, 2))}</pre></details>
+      ${jsonDetails('JSON thô A', a)}
+      ${jsonDetails('JSON thô B', b)}
     </div>`;
+  maybeScrollResult();
 }
 
 // ---------------------------------------------------------------- render result
@@ -375,7 +578,31 @@ function showEmpty() {
   $('result-empty').style.display = '';
 }
 
-function renderResult(r) {
+function renderMetaTable(meta) {
+  const entries = Object.entries(meta).filter(([k]) => k !== '__title__');
+  if (!entries.length) return '<div class="hint">Không có metadata.</div>';
+  metaFull = new Map();
+  metaSeq = 0;
+  const rows = entries.map(([k, v]) => {
+    const raw = typeof v === 'string' ? v : JSON.stringify(v);
+    const str = raw == null ? '' : String(raw);
+    const long = str.length > 300;
+    let attrs = ' class="meta-val"';
+    let shown = str;
+    if (long) {
+      const id = ++metaSeq;
+      metaFull.set(id, str);
+      shown = str.slice(0, 300) + '…';
+      attrs = ` class="meta-val long" data-meta="${id}" title="Nhấp để mở rộng / thu gọn"`;
+    }
+    return `<tr data-search="${esc((k + ' ' + str.slice(0, 4000)).toLowerCase())}"><td>${esc(k)}</td><td${attrs}>${esc(shown)}</td></tr>`;
+  }).join('');
+  return `<input type="text" id="meta-filter" class="meta-filter" placeholder="Lọc metadata (${entries.length} khóa)…" spellcheck="false" autocomplete="off">
+    <div class="hint" style="margin:0 0 6px">Hiển thị <span id="meta-count">${entries.length}</span>/${entries.length} khóa · nhấp giá trị dài để mở rộng</div>
+    <table class="meta" id="meta-table"><tbody>${rows}</tbody></table>`;
+}
+
+function renderResult(r, seq) {
   $('result-empty').style.display = 'none';
   const b = $('result-body');
   b.style.display = '';
@@ -402,26 +629,17 @@ function renderResult(r) {
   badges.push(`<span class="badge">${r.source === 'remote' ? '🌐 remote peek' : '💾 local'}</span>`);
 
   // dtype bar
-  const dt = Object.entries(r.dtypes || {}).sort((a, b) => b[1] - a[1]);
+  const dt = Object.entries(r.dtypes || {}).sort((x, y) => y[1] - x[1]);
   const totalT = dt.reduce((s, [, n]) => s + n, 0) || 1;
   let bar = '<div class="dtype-bar">';
-  for (const [d, n] of dt) {
-    bar += `<div style="width:${(n / totalT * 100).toFixed(2)}%;background:${DTYPE_COLORS[d] || '#556'}" title="${esc(d)}: ${n}"></div>`;
-  }
+  dt.forEach(([d, n], i) => {
+    bar += `<div style="width:${(n / totalT * 100).toFixed(2)}%;background:${dtypeColor(d, i)}" title="${esc(d)}: ${n}"></div>`;
+  });
   bar += '</div><div class="legend">';
-  for (const [d, n] of dt) {
-    bar += `<span><i style="background:${DTYPE_COLORS[d] || '#556'}"></i>${esc(d)} × ${n}</span>`;
-  }
+  dt.forEach(([d, n], i) => {
+    bar += `<span><i style="background:${dtypeColor(d, i)}"></i>${esc(d)} × ${n}</span>`;
+  });
   bar += '</div>';
-
-  // metadata bảng (bỏ qua key dài dòng như ss_tag_frequency, ss_network_dims…)
-  const metaRows = Object.entries(meta)
-    .filter(([k]) => k !== '__title__')
-    .map(([k, v]) => {
-      let val = v;
-      if (typeof v === 'string' && v.length > 300) val = v.slice(0, 300) + '…';
-      return `<tr><td>${esc(k)}</td><td>${esc(typeof val === 'object' ? JSON.stringify(val) : val)}</td></tr>`;
-    }).join('');
 
   // top tags từ ss_tag_frequency (dạng {"dir/file.txt": {"tag": count}})
   let tagsHtml = '';
@@ -433,7 +651,7 @@ function renderResult(r) {
         for (const [tag, n] of Object.entries(perFile)) counter[tag] = (counter[tag] || 0) + (Number(n) || 0);
       }
     }
-    const top = Object.entries(counter).sort((a, b) => b[1] - a[1]).slice(0, 40);
+    const top = Object.entries(counter).sort((x, y) => y[1] - x[1]).slice(0, 40);
     if (top.length) {
       tagsHtml = `<div class="section"><h3>Tag phổ biến (ss_tag_frequency)</h3><div class="tags">` +
         top.map(([t, n]) => `<span class="tag">${esc(t)} · ${n}</span>`).join('') + '</div></div>';
@@ -455,9 +673,21 @@ function renderResult(r) {
       </div>`).join('') + `</div>`;
   }
 
+  const metaHtml = r.metadata_present
+    ? `<div class="section"><h3>Metadata (${esc(r.container || 'safetensors')})</h3>${renderMetaTable(meta)}</div>` : '';
+
+  let shaHtml = '';
+  if (r.source === 'local' || r.sha256) {
+    const inner = r.sha256
+      ? `<code class="sha">${esc(r.sha256)}</code>${copyBtn(r.sha256)}`
+      : '<span class="spinner"></span><span class="hint" style="margin:0">đang tính SHA256 (đọc toàn bộ file)…</span>';
+    shaHtml = `<div class="section" id="sha-section"><h3>SHA256</h3><div id="sha-box">${inner}</div></div>`;
+  }
+
+  rawStore.clear();
   b.innerHTML = `
-    <h2 style="margin:0 0 4px;font-size:17px;word-break:break-all">${esc(r.name || 'model')}</h2>
-    <div style="color:var(--muted);font-size:12px;word-break:break-all">${esc(r.path || '')}</div>
+    <h2 style="margin:0 0 4px;font-size:17px;word-break:break-word">${esc(r.name || 'model')}</h2>
+    <div style="color:var(--muted);font-size:12px;word-break:break-all">${esc(r.path || '')}${r.path ? copyBtn(r.path, 'Copy path') : ''}</div>
     <div style="margin-top:10px">${badges.join('')} ${flags}</div>
 
     <div class="cards">
@@ -476,35 +706,44 @@ function renderResult(r) {
     ${arch.matched_markers && arch.matched_markers.length
       ? `<div class="section"><h3>Marker khớp</h3><div class="tags">${arch.matched_markers.map((m) => `<span class="tag">${esc(m)}</span>`).join('')}</div></div>` : ''}
 
-    ${metaRows ? `<div class="section"><h3>Metadata (${r.container})</h3><table class="meta">${metaRows}</table></div>` : ''}
+    ${metaHtml}
 
     ${tagsHtml}
 
-    ${r.sha256 ? `<div class="section"><h3>SHA256</h3><code style="font-size:12px;word-break:break-all">${esc(r.sha256)}</code></div>` : ''}
+    ${shaHtml}
 
     <div class="section">
-      <details><summary>JSON thô (probe result)</summary><pre class="json">${esc(JSON.stringify(r, null, 2))}</pre></details>
+      ${jsonDetails('JSON thô (probe result)', r)}
     </div>`;
+
+  if (r.source === 'local' && !r.sha256 && r.path) fetchHash(r.path, seq);
+  maybeScrollResult();
 }
 
 // ---------------------------------------------------------------- init
 // Hỗ trợ mở thẳng từ Windows context menu: http://127.0.0.1:8777/?path=... hoặc ?url=...
-(function init() {
+(async function init() {
   try { $('civ-token').value = localStorage.getItem('civ-token') || ''; } catch (e) { /* ignore */ }
+  try {
+    const cfg = await api('/api/config');
+    if (cfg.version) $('app-version').textContent = `v${cfg.version}`;
+    if (cfg.default_dir) $('browse-dir').placeholder = `Mặc định: ${cfg.default_dir}`;
+  } catch (e) { /* server cũ không có /api/config — bỏ qua */ }
   const qs = new URLSearchParams(location.search);
   const p = qs.get('path');
   const u = qs.get('url');
   if (p) {
     switchTab('tab-local');
     $('local-path').value = p;
-    const parent = p.replace(/[\\/][^\\/]*$/, '');
-    if (parent && /[\\/]/.test(parent)) browse(parent);
-    analyzeLocal(p, null, false); // không tính SHA256 — file lớn sẽ rất lâu
+    let parent = p.replace(/[\\/][^\\/]*$/, '');
+    if (/^[A-Za-z]:$/.test(parent)) parent += '\\';
+    if (parent && parent !== p) browse(parent);
+    analyzeLocal(p, null, false); // SHA256 tự tính nền sau khi kết quả hiện ra
   } else if (u) {
     switchTab('tab-remote');
     $('civ-url').value = u;
     resolveUrl();
   } else {
-    browse($('browse-dir').value.trim());
+    browse('');
   }
 })();
